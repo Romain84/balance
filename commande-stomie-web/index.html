@@ -7,39 +7,36 @@
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
-  <!-- TOP STICKY BAR (64px) -->
+  <!-- SINGLE-ROW MINIMAL STICKY HEADER -->
   <header class="top-header">
     <div class="top-header-inner">
       <div class="brand-group">
-        <img src="assets/cat-pouch.jpg" alt="" class="brand-thumb" width="32" height="32" />
+        <img src="assets/cat-pouch.jpg" alt="" class="brand-thumb" width="34" height="34" />
         <span class="brand-title">Commande Stomie</span>
       </div>
 
-      <div class="header-search">
-        <div class="search-box">
-          <svg class="search-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <circle cx="11" cy="11" r="8" />
-            <path d="m21 21-4.3-4.3" />
-          </svg>
-          <input
-            type="search"
-            id="searchInput"
-            placeholder="Rechercher réf., nom, GTIN…"
-            autocomplete="off"
-          />
-        </div>
-      </div>
-
       <div class="header-actions">
-        <button type="button" class="btn btn-ghost" id="btnWeeklyPreset" title="Charger la dotation hebdomadaire">Hebdo</button>
-        <button type="button" class="btn btn-ghost" id="btnTwoWeeksPreset" title="Charger la dotation sur 2 semaines">×2</button>
-        <button type="button" class="btn btn-outline" id="btnOpenConfig" aria-label="Configuration">⚙ <span class="btn-label-desktop">Config</span></button>
-        <button type="button" class="btn btn-primary btn-desktop-only" id="btnHeaderPdf">PDF Pharmacie</button>
+        <button type="button" class="btn btn-outline" id="btnOpenConfig" aria-label="Configuration">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="3" />
+            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z" />
+          </svg>
+          <span>Config</span>
+        </button>
+        <button type="button" class="btn btn-primary btn-desktop-only" id="btnHeaderPdf">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+            <polyline points="14 2 14 8 20 8" />
+            <path d="M12 18v-6" />
+            <path d="m9 15 3 3 3-3" />
+          </svg>
+          <span>PDF Pharmacie</span>
+        </button>
       </div>
     </div>
   </header>
 
-  <!-- 2-COLUMN WORKSPACE (1-COLUMN MOBILE WITH VIEW SWITCH) -->
+  <!-- 2-COLUMN DESKTOP / 1-COLUMN MOBILE WORKSPACE -->
   <div class="app-shell" id="appShell" data-mobile-view="catalog">
     <main class="workspace-grid">
       <!-- CATALOG ORGANIZED BY CATEGORY -->
@@ -53,12 +50,9 @@
           <div class="order-header">
             <div class="card-title">
               <h2>Bon de Commande</h2>
-              <span class="cart-stats-pill" id="cartStats">0 réf. · 0 b.</span>
+              <span class="cart-stats-pill" id="cartStats">Vide</span>
             </div>
-            <div class="order-quick-actions">
-              <button type="button" class="btn-mini" id="btnSaveWeeklyPreset" title="Mémoriser ce panier comme dotation hebdomadaire">★ Hebdo</button>
-              <button type="button" class="btn-mini btn-mini-danger" id="btnClearCart" title="Vider le panier">Vider</button>
-            </div>
+            <button type="button" class="btn-mini btn-mini-danger is-hidden" id="btnClearCart" title="Vider le panier">Vider</button>
           </div>
 
           <div class="cart-list" id="cartList"></div>
@@ -73,13 +67,19 @@
 
             <div class="form-group">
               <label for="orderNotes">Consignes</label>
-              <textarea id="orderNotes" rows="2" placeholder="Retrait vendredi, précisions…"></textarea>
+              <textarea id="orderNotes" rows="2" placeholder="Précisions pour la pharmacie…"></textarea>
             </div>
           </div>
 
           <div class="action-stack">
             <button type="button" class="btn btn-primary btn-full" id="btnDownloadPdf">
-              Télécharger PDF Pharmacie
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+                <polyline points="14 2 14 8 20 8" />
+                <path d="M12 18v-6" />
+                <path d="m9 15 3 3 3-3" />
+              </svg>
+              <span>Télécharger PDF Pharmacie</span>
             </button>
             <div class="action-row-3">
               <button type="button" class="btn btn-outline btn-sm" id="btnPrintPdf">Imprimer</button>
@@ -92,7 +92,9 @@
         <details class="card-box history-details">
           <summary class="history-summary">
             <span>Historique</span>
-            <span class="history-chevron" aria-hidden="true">▾</span>
+            <svg class="history-chevron" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <polyline points="6 9 12 15 18 9" />
+            </svg>
           </summary>
           <div id="historyList" class="history-list"></div>
         </details>
@@ -104,9 +106,17 @@
   <nav class="mobile-sticky-bar" aria-label="Navigation mobile">
     <button type="button" class="mobile-view-btn" id="btnMobileToggleView">
       <span class="mobile-bar-label" id="mobileToggleLabel">Voir le panier</span>
-      <span id="mobileCartStats" class="mobile-bar-stats">0 réf.</span>
+      <span id="mobileCartStats" class="mobile-bar-stats">Panier vide</span>
     </button>
-    <button type="button" class="btn btn-primary mobile-pdf-btn" id="btnMobileDownloadPdf">PDF Pharmacie</button>
+    <button type="button" class="btn btn-primary mobile-pdf-btn" id="btnMobileDownloadPdf">
+      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+        <polyline points="14 2 14 8 20 8" />
+        <path d="M12 18v-6" />
+        <path d="m9 15 3 3 3-3" />
+      </svg>
+      <span>PDF Pharmacie</span>
+    </button>
   </nav>
 
   <!-- CONFIGURATION MODAL -->
@@ -188,11 +198,6 @@
                 <label for="cfgProdGtin">GTIN / CIP</label>
                 <input type="text" id="cfgProdGtin" placeholder="Ex : 5701780170079" />
               </div>
-
-              <div class="form-group">
-                <label for="cfgProdWeeklyQty">Dotation hebdo</label>
-                <input type="number" id="cfgProdWeeklyQty" min="0" max="999" value="0" />
-              </div>
             </div>
 
             <div class="cfg-form-actions">
@@ -214,11 +219,10 @@
               <input
                 type="search"
                 id="cfgSearchInput"
-                placeholder="Filtrer le catalogue…"
+                placeholder="Filtrer dans la configuration…"
                 autocomplete="off"
               />
             </div>
-            <span class="cfg-count-badge" id="cfgCatalogCount"></span>
           </div>
 
           <div class="cfg-product-list" id="cfgProductList"></div>
@@ -255,7 +259,7 @@
 
             <div class="form-group">
               <label for="cfgOrderNotes">Consignes par défaut</label>
-              <textarea id="cfgOrderNotes" rows="3" placeholder="Commande hebdomadaire · Retrait vendredi matin"></textarea>
+              <textarea id="cfgOrderNotes" rows="3" placeholder="Retrait vendredi matin…"></textarea>
             </div>
 
             <div class="cfg-form-actions">

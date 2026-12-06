@@ -1,8 +1,8 @@
 (function () {
   const STORAGE_KEYS = {
     CATALOG: "stoma_web_catalog_v2",
+    CART: "stoma_web_cart_v1",
     PROFILE: "stoma_web_profile_v1",
-    WEEKLY_PRESET: "stoma_web_weekly_preset_v1",
     HISTORY: "stoma_web_history_v1",
     LEGACY_CUSTOM_PRODUCTS: "stoma_web_custom_products_v1"
   };
@@ -28,17 +28,13 @@
     if (!raw || typeof raw !== "object") return null;
     const name = String(raw.name ?? "").trim();
     if (!name) return null;
-    const weeklyQty = Math.max(0, Math.min(999, parseInt(raw.weeklyPresetQty, 10) || 0));
-    const monthlyQty = Math.max(0, Math.min(999, parseInt(raw.monthlyPresetQty, 10) || weeklyQty));
     return {
       id: String(raw.id || `custom_${Date.now()}_${fallbackIdx}`),
       category: String(raw.category || "Autres & Compresses").trim() || "Autres & Compresses",
       name,
       detail: String(raw.detail ?? "").trim() || "Boîte",
       ref: String(raw.ref ?? "").trim() || "---",
-      gtin: String(raw.gtin ?? "").trim() || "---",
-      weeklyPresetQty: weeklyQty,
-      monthlyPresetQty: monthlyQty
+      gtin: String(raw.gtin ?? "").trim() || "---"
     };
   }
 
@@ -59,7 +55,6 @@
       changed = true;
     }
 
-    // One-time clean migration of legacy custom products (v1 -> v2)
     const legacyCustom = loadJson(STORAGE_KEYS.LEGACY_CUSTOM_PRODUCTS, null);
     if (Array.isArray(legacyCustom) && legacyCustom.length > 0) {
       const existingIds = new Set(list.map((p) => p.id));
@@ -74,7 +69,7 @@
       try {
         localStorage.removeItem(STORAGE_KEYS.LEGACY_CUSTOM_PRODUCTS);
       } catch {
-        // Ignore storage errors
+        // Ignore
       }
     }
 
@@ -85,7 +80,6 @@
   }
 
   let catalog = initCatalog();
-  let weeklyPreset = loadJson(STORAGE_KEYS.WEEKLY_PRESET, null);
   let orderHistory = loadJson(STORAGE_KEYS.HISTORY, []);
   let profile = loadJson(STORAGE_KEYS.PROFILE, {
     patientName: "",
@@ -100,21 +94,29 @@
   }
 
   const quantities = {};
+  const savedCart = loadJson(STORAGE_KEYS.CART, {});
+  if (savedCart && typeof savedCart === "object") {
+    const validIds = new Set(catalog.map((p) => p.id));
+    Object.entries(savedCart).forEach(([id, qty]) => {
+      const clean = Math.max(0, Math.min(999, parseInt(qty, 10) || 0));
+      if (clean > 0 && validIds.has(id)) {
+        quantities[id] = clean;
+      }
+    });
+  }
+
   const collapsedCategories = new Set();
   let mobileView = "catalog";
-  let searchQuery = "";
   let cfgSearchQuery = "";
 
   // Main DOM References
   const elAppShell = document.getElementById("appShell");
   const elCatalog = document.getElementById("catalogContainer");
-  const elSearchInput = document.getElementById("searchInput");
   const elPatientName = document.getElementById("patientName");
-  const elPharmacyName = document.getElementById("pharmacyName");
-  const elPharmacyEmail = document.getElementById("pharmacyEmail");
   const elNotes = document.getElementById("orderNotes");
   const elCartList = document.getElementById("cartList");
   const elCartStats = document.getElementById("cartStats");
+  const elBtnClearCart = document.getElementById("btnClearCart");
   const elMobileStats = document.getElementById("mobileCartStats");
   const elBtnMobileToggleView = document.getElementById("btnMobileToggleView");
   const elMobileToggleLabel = document.getElementById("mobileToggleLabel");
@@ -133,11 +135,9 @@
   const elCfgProdDetail = document.getElementById("cfgProdDetail");
   const elCfgProdRef = document.getElementById("cfgProdRef");
   const elCfgProdGtin = document.getElementById("cfgProdGtin");
-  const elCfgProdWeeklyQty = document.getElementById("cfgProdWeeklyQty");
   const elBtnCfgSaveProd = document.getElementById("btnCfgSaveProd");
   const elBtnCfgCancelEdit = document.getElementById("btnCfgCancelEdit");
   const elCfgSearchInput = document.getElementById("cfgSearchInput");
-  const elCfgCatalogCount = document.getElementById("cfgCatalogCount");
   const elCfgProductList = document.getElementById("cfgProductList");
   const elCfgPatientName = document.getElementById("cfgPatientName");
   const elCfgPharmacyName = document.getElementById("cfgPharmacyName");
@@ -150,7 +150,7 @@
     elToast.textContent = message;
     elToast.classList.add("show");
     clearTimeout(showToast._timer);
-    showToast._timer = setTimeout(() => elToast.classList.remove("show"), 2600);
+    showToast._timer = setTimeout(() => elToast.classList.remove("show"), 2500);
   }
 
   function copyToClipboard(text) {
@@ -184,12 +184,12 @@
     saveJson(STORAGE_KEYS.CATALOG, catalog);
   }
 
-  function getAllProducts() {
-    return catalog;
+  function saveCart() {
+    saveJson(STORAGE_KEYS.CART, quantities);
   }
 
   function getSelectedItems() {
-    return getAllProducts()
+    return catalog
       .filter((p) => (quantities[p.id] || 0) > 0)
       .map((p) => ({ ...p, quantity: quantities[p.id] }));
   }
@@ -208,11 +208,11 @@
   }
 
   function getPharmacyName() {
-    return (elPharmacyName ? elPharmacyName.value : profile.pharmacyName || "").trim();
+    return (profile.pharmacyName || "").trim();
   }
 
   function getPharmacyEmail() {
-    return (elPharmacyEmail ? elPharmacyEmail.value : profile.pharmacyEmail || "").trim();
+    return (profile.pharmacyEmail || "").trim();
   }
 
   function getOrderNotes() {
@@ -221,8 +221,6 @@
 
   function syncProfileInputs() {
     if (elPatientName) elPatientName.value = profile.patientName || "";
-    if (elPharmacyName) elPharmacyName.value = profile.pharmacyName || "";
-    if (elPharmacyEmail) elPharmacyEmail.value = profile.pharmacyEmail || "";
     if (elNotes) elNotes.value = profile.notes || "";
   }
 
@@ -236,85 +234,11 @@
   function persistProfile() {
     profile = {
       patientName: elPatientName ? elPatientName.value : (profile.patientName || ""),
-      pharmacyName: elPharmacyName ? elPharmacyName.value : (profile.pharmacyName || ""),
-      pharmacyEmail: elPharmacyEmail ? elPharmacyEmail.value : (profile.pharmacyEmail || ""),
+      pharmacyName: profile.pharmacyName || "",
+      pharmacyEmail: profile.pharmacyEmail || "",
       notes: elNotes ? elNotes.value : (profile.notes || "")
     };
     saveJson(STORAGE_KEYS.PROFILE, profile);
-  }
-
-  function getEffectiveWeeklyQty(product) {
-    if (weeklyPreset && Object.keys(weeklyPreset).length > 0) {
-      return weeklyPreset[product.id] || 0;
-    }
-    return product.weeklyPresetQty || 0;
-  }
-
-  function applyWeeklyPreset(multiplier = 1, notify = true) {
-    Object.keys(quantities).forEach((k) => delete quantities[k]);
-    const all = getAllProducts();
-    const hasCustomPreset = Boolean(weeklyPreset && Object.keys(weeklyPreset).length > 0);
-    let count = 0;
-
-    all.forEach((p) => {
-      const baseQty = hasCustomPreset ? (weeklyPreset[p.id] || 0) : (p.weeklyPresetQty || 0);
-      if (baseQty > 0) {
-        quantities[p.id] = Math.min(999, baseQty * multiplier);
-        count++;
-      }
-    });
-
-    renderAll();
-    if (!notify) return;
-
-    if (count > 0) {
-      showToast(
-        multiplier === 2
-          ? "Dotation 2 semaines (×2) appliquée ✓"
-          : hasCustomPreset
-          ? "Votre dotation hebdomadaire personnalisée appliquée ✓"
-          : "Dotation hebdomadaire type appliquée ✓"
-      );
-    } else {
-      showToast("Aucun article configuré dans la dotation hebdomadaire");
-    }
-  }
-
-  function saveCurrentAsWeeklyPreset() {
-    const selected = getSelectedItems();
-    if (selected.length === 0) {
-      showToast("Sélectionnez au moins un article avant de mémoriser");
-      return;
-    }
-    const map = {};
-    selected.forEach((item) => {
-      map[item.id] = item.quantity;
-    });
-    weeklyPreset = map;
-    saveJson(STORAGE_KEYS.WEEKLY_PRESET, weeklyPreset);
-
-    // Keep catalog items' weeklyPresetQty synchronized with the saved weekly kit
-    catalog = catalog.map((p) => ({
-      ...p,
-      weeklyPresetQty: map[p.id] || 0
-    }));
-    saveCatalog();
-
-    renderAll();
-    if (elConfigModal?.classList.contains("open")) {
-      renderConfigProductList();
-    }
-    showToast("Panier mémorisé comme dotation hebdomadaire ★");
-  }
-
-  function renderPresetLabel() {
-    const btn = document.getElementById("btnWeeklyPreset");
-    if (!btn) return;
-    const hasCustom = Boolean(weeklyPreset && Object.keys(weeklyPreset).length > 0);
-    btn.textContent = hasCustom ? "★ Hebdo" : "Hebdo";
-    btn.title = hasCustom
-      ? "Charger votre dotation hebdomadaire personnalisée"
-      : "Charger la dotation hebdomadaire";
   }
 
   function setQuantity(productId, nextQty) {
@@ -324,6 +248,7 @@
     } else {
       quantities[productId] = clean;
     }
+    saveCart();
     renderAll();
   }
 
@@ -343,43 +268,15 @@
 
   function renderCatalog() {
     if (!elCatalog) return;
-    const all = getAllProducts();
-    const q = searchQuery.trim().toLowerCase();
 
-    if (all.length === 0) {
+    if (catalog.length === 0) {
       elCatalog.innerHTML = `
         <div class="card-box" style="text-align:center; padding:34px;">
-          <p style="margin:0 0 12px; font-weight:700; color:var(--navy);">Votre catalogue est actuellement vide.</p>
-          <button type="button" class="btn btn-primary" id="btnOpenConfigFromEmpty">⚙ Ouvrir la configuration</button>
+          <p style="margin:0 0 12px; font-weight:700; color:var(--navy);">Catalogue vide</p>
+          <button type="button" class="btn btn-primary" id="btnOpenConfigFromEmpty">Ouvrir la configuration</button>
         </div>
       `;
       document.getElementById("btnOpenConfigFromEmpty")?.addEventListener("click", () => openConfigModal("catalog"));
-      return;
-    }
-
-    const filtered = all.filter((p) => {
-      if (!q) return true;
-      return (
-        (p.name || "").toLowerCase().includes(q) ||
-        (p.ref || "").toLowerCase().includes(q) ||
-        (p.detail || "").toLowerCase().includes(q) ||
-        (p.gtin || "").toLowerCase().includes(q) ||
-        (p.category || "").toLowerCase().includes(q)
-      );
-    });
-
-    if (filtered.length === 0) {
-      elCatalog.innerHTML = `
-        <div class="card-box" style="text-align:center; padding:34px;">
-          <p style="margin:0 0 10px; font-weight:700; color:var(--navy);">Aucun matériel trouvé pour « ${escapeHtml(searchQuery)} »</p>
-          <button type="button" class="btn btn-outline" id="btnResetSearch">Afficher tout le catalogue</button>
-        </div>
-      `;
-      document.getElementById("btnResetSearch")?.addEventListener("click", () => {
-        searchQuery = "";
-        if (elSearchInput) elSearchInput.value = "";
-        renderAll();
-      });
       return;
     }
 
@@ -387,12 +284,17 @@
     const catMetaMap = new Map(baseCats.map((c) => [c.id, c]));
     const grouped = new Map();
 
-    // Seed in canonical category order, then append any custom categories
     baseCats.forEach((c) => grouped.set(c.id, []));
-    filtered.forEach((p) => {
+    catalog.forEach((p) => {
       if (!grouped.has(p.category)) grouped.set(p.category, []);
       grouped.get(p.category).push(p);
     });
+
+    const chevronSvg = `
+      <svg class="category-chevron" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <polyline points="6 9 12 15 18 9" />
+      </svg>
+    `;
 
     let html = "";
     grouped.forEach((items, catName) => {
@@ -401,8 +303,7 @@
         title: catName,
         image: "assets/cat-accessories.jpg"
       };
-      const selCount = items.filter((p) => (quantities[p.id] || 0) > 0).length;
-      const isOpen = q.length > 0 || !collapsedCategories.has(catName);
+      const isOpen = !collapsedCategories.has(catName);
 
       html += `
         <details class="category-section" data-section="${escapeHtml(catName)}" ${isOpen ? "open" : ""}>
@@ -411,11 +312,7 @@
               <img src="${escapeHtml(meta.image)}" alt="" />
               <h2>${escapeHtml(meta.title)}</h2>
             </div>
-            <div class="category-header-right">
-              ${selCount > 0 ? `<span class="category-sel-badge">✓ ${selCount}</span>` : ""}
-              <span class="category-badge">${items.length}</span>
-              <span class="category-chevron" aria-hidden="true">▾</span>
-            </div>
+            ${chevronSvg}
           </summary>
           <div class="product-grid">
       `;
@@ -423,20 +320,14 @@
       items.forEach((p) => {
         const qty = quantities[p.id] || 0;
         const isSelected = qty > 0;
-        const weeklyQty = getEffectiveWeeklyQty(p);
-        const isWeeklyRecommended = weeklyQty > 0;
         html += `
           <article class="product-card ${isSelected ? "selected" : ""}">
             <div class="product-main">
-              <div class="product-title-row">
-                <h3 class="product-name">${escapeHtml(p.name)}</h3>
-                ${isWeeklyRecommended ? `<span class="preset-tag">Hebdo</span>` : ""}
-              </div>
+              <h3 class="product-name">${escapeHtml(p.name)}</h3>
               <div class="product-meta-row">
                 <span class="ref-badge">Réf. ${escapeHtml(p.ref || "---")}</span>
-                <span class="meta-sep" aria-hidden="true">·</span>
                 <span class="product-detail">${escapeHtml(p.detail)}</span>
-                ${p.gtin && p.gtin !== "---" ? `<span class="meta-sep" aria-hidden="true">·</span><button type="button" class="copy-gtin-btn" data-gtin="${escapeHtml(p.gtin)}" title="Copier le code GTIN">GTIN ${escapeHtml(p.gtin)}</button>` : ""}
+                ${p.gtin && p.gtin !== "---" ? `<button type="button" class="copy-gtin-btn" data-gtin="${escapeHtml(p.gtin)}" title="Copier le code GTIN">GTIN ${escapeHtml(p.gtin)}</button>` : ""}
               </div>
             </div>
             <div class="product-controls">
@@ -457,7 +348,6 @@
 
     elCatalog.querySelectorAll("details.category-section").forEach((det) => {
       det.addEventListener("toggle", () => {
-        if (searchQuery.trim().length > 0) return;
         const sec = det.dataset.section;
         if (!sec) return;
         if (det.open) collapsedCategories.delete(sec);
@@ -483,8 +373,8 @@
     elCatalog.querySelectorAll("[data-gtin]").forEach((btn) => {
       btn.addEventListener("click", () => {
         copyToClipboard(btn.dataset.gtin).then(
-          () => showToast(`Code GTIN ${btn.dataset.gtin} copié ✓`),
-          () => showToast("Impossible de copier le code GTIN")
+          () => showToast(`GTIN ${btn.dataset.gtin} copié ✓`),
+          () => showToast("Impossible de copier")
         );
       });
     });
@@ -495,21 +385,29 @@
     const totalBoxes = selected.reduce((s, x) => s + x.quantity, 0);
 
     if (elCartStats) {
-      elCartStats.textContent = `${selected.length} réf. · ${totalBoxes} b.`;
+      if (totalBoxes > 0) {
+        elCartStats.textContent = `${totalBoxes} boîte${totalBoxes > 1 ? "s" : ""}`;
+        elCartStats.classList.remove("is-empty");
+      } else {
+        elCartStats.textContent = "Vide";
+        elCartStats.classList.add("is-empty");
+      }
     }
+
+    if (elBtnClearCart) {
+      elBtnClearCart.classList.toggle("is-hidden", selected.length === 0);
+    }
+
     if (elMobileStats) {
-      elMobileStats.textContent = selected.length > 0
-        ? `${selected.length} réf. · ${totalBoxes} b.`
+      elMobileStats.textContent = totalBoxes > 0
+        ? `${totalBoxes} boîte${totalBoxes > 1 ? "s" : ""} · ${selected.length} article${selected.length > 1 ? "s" : ""}`
         : "Panier vide";
     }
+
     if (!elCartList) return;
 
     if (selected.length === 0) {
-      elCartList.innerHTML = `
-        <div class="cart-empty">
-          Panier vide.<br/>Utilisez <strong>Hebdo</strong> ou ajustez les quantités.
-        </div>
-      `;
+      elCartList.innerHTML = `<div class="cart-empty">Sélectionnez vos articles avec +</div>`;
       return;
     }
 
@@ -518,10 +416,10 @@
         (item) => `
       <div class="cart-item">
         <div class="cart-item-info">
-          <strong title="${escapeHtml(item.name)}">${escapeHtml(item.name)}</strong>
+          <strong>${escapeHtml(item.name)}</strong>
           <span>Réf. ${escapeHtml(item.ref)} · GTIN ${escapeHtml(item.gtin)}</span>
         </div>
-        <div class="qty-stepper">
+        <div class="qty-stepper" style="flex-shrink:0;">
           <button type="button" data-cart-dec="${escapeHtml(item.id)}" aria-label="Diminuer">−</button>
           <input type="number" min="0" max="999" value="${item.quantity}" data-cart-inp="${escapeHtml(item.id)}" aria-label="Quantité" />
           <button type="button" data-cart-inc="${escapeHtml(item.id)}" aria-label="Augmenter">+</button>
@@ -545,7 +443,7 @@
   function renderHistory() {
     if (!elHistoryList) return;
     if (!orderHistory || orderHistory.length === 0) {
-      elHistoryList.innerHTML = `<p style="margin:0; font-size:12.5px; color:var(--ink-muted);">Aucune commande enregistrée.</p>`;
+      elHistoryList.innerHTML = `<p style="margin:0; font-size:13px; color:var(--ink-muted);">Aucune commande enregistrée.</p>`;
       return;
     }
 
@@ -559,7 +457,7 @@
           hour: "2-digit",
           minute: "2-digit"
         });
-        const itemsPreview = (entry.items || []).map((i) => `${i.quantity}× ${i.name}`).join(" · ");
+        const itemsPreview = entry.items.map((i) => `${i.quantity}× ${i.name}`).join(" · ");
         return `
           <div class="history-item">
             <div class="history-head">
@@ -568,9 +466,9 @@
             </div>
             <div class="history-meta">${escapeHtml(itemsPreview)}</div>
             <div class="history-actions">
-              <button type="button" class="btn btn-sm btn-outline" data-reorder="${escapeHtml(entry.id)}">↻ Recommander</button>
-              <button type="button" class="btn btn-sm btn-primary" data-repdf="${escapeHtml(entry.id)}">PDF</button>
-              <button type="button" class="btn btn-sm btn-danger-soft" data-delhist="${escapeHtml(entry.id)}" aria-label="Supprimer de l'historique">✕</button>
+              <button type="button" class="btn btn-outline btn-sm" data-reorder="${escapeHtml(entry.id)}">↻ Recommander</button>
+              <button type="button" class="btn btn-primary btn-sm" data-repdf="${escapeHtml(entry.id)}">PDF</button>
+              <button type="button" class="btn btn-danger-soft btn-sm" data-delhist="${escapeHtml(entry.id)}" aria-label="Supprimer">✕</button>
             </div>
           </div>
         `;
@@ -582,25 +480,30 @@
         const entry = orderHistory.find((e) => e.id === btn.dataset.reorder);
         if (!entry) return;
         Object.keys(quantities).forEach((k) => delete quantities[k]);
-        const catalogIds = new Set(catalog.map((p) => p.id));
-        let restoredCount = 0;
-        let missingCount = 0;
-        (entry.items || []).forEach((it) => {
-          if (catalogIds.has(it.id)) {
-            quantities[it.id] = it.quantity;
-            restoredCount++;
-          } else {
-            missingCount++;
+        const existingIds = new Set(catalog.map((p) => p.id));
+        let restoredCatalog = false;
+        entry.items.forEach((it) => {
+          if (!existingIds.has(it.id)) {
+            const restored = sanitizeProduct({
+              id: it.id,
+              ref: it.ref,
+              name: it.name,
+              detail: it.detail,
+              gtin: it.gtin,
+              category: it.category || "Autres & Compresses"
+            });
+            if (restored) {
+              catalog.push(restored);
+              existingIds.add(restored.id);
+              restoredCatalog = true;
+            }
           }
+          quantities[it.id] = it.quantity;
         });
+        if (restoredCatalog) saveCatalog();
+        saveCart();
         renderAll();
-        if (missingCount > 0 && restoredCount > 0) {
-          showToast(`Commande rechargée (${missingCount} réf. supprimée(s) ignorée(s))`);
-        } else if (restoredCount === 0) {
-          showToast("Ces articles ne figurent plus dans votre catalogue");
-        } else {
-          showToast("Commande rechargée dans le panier ✓");
-        }
+        showToast("Commande rechargée ✓");
       });
     });
 
@@ -608,7 +511,7 @@
       btn.addEventListener("click", () => {
         const entry = orderHistory.find((e) => e.id === btn.dataset.repdf);
         if (!entry) return;
-        downloadOrderPdf(entry.patientName, entry.pharmacyName, entry.notes, entry.items || []);
+        downloadOrderPdf(entry.patientName, entry.pharmacyName, entry.notes, entry.items);
       });
     });
 
@@ -617,7 +520,6 @@
         orderHistory = orderHistory.filter((e) => e.id !== btn.dataset.delhist);
         saveJson(STORAGE_KEYS.HISTORY, orderHistory);
         renderHistory();
-        showToast("Entrée supprimée de l'historique");
       });
     });
   }
@@ -636,6 +538,7 @@
         name: i.name,
         detail: i.detail,
         gtin: i.gtin,
+        category: i.category,
         quantity: i.quantity
       }))
     };
@@ -672,14 +575,10 @@
   }
 
   function downloadOrderPdf(patientName, pharmacyInfo, notes, items) {
-    if (!window.StomaPdfGenerator || typeof window.StomaPdfGenerator.generatePharmacyOrderPdf !== "function") {
-      showToast("Générateur PDF indisponible");
-      return;
-    }
     const blob = window.StomaPdfGenerator.generatePharmacyOrderPdf({
       patientName,
       pharmacyInfo,
-      periodLabel: "Commande Hebdomadaire",
+      periodLabel: "Commande Pharmacie",
       notes,
       items
     });
@@ -704,24 +603,19 @@
   function handleDownloadPdf() {
     const items = getSelectedItems();
     if (items.length === 0) {
-      showToast("Sélectionnez au moins un article pour générer le PDF");
+      showToast("Ajoutez au moins un article au panier");
       return;
     }
     persistProfile();
     recordOrderInHistory(items);
-    downloadOrderPdf(
-      getPatientName(),
-      getPharmacyName(),
-      getOrderNotes(),
-      items
-    );
-    showToast("Bon de commande PDF téléchargé ✓");
+    downloadOrderPdf(getPatientName(), getPharmacyName(), getOrderNotes(), items);
+    showToast("PDF Pharmacie téléchargé ✓");
   }
 
   function handlePrintView() {
     const items = getSelectedItems();
     if (items.length === 0) {
-      showToast("Sélectionnez au moins un article avant d'imprimer");
+      showToast("Ajoutez au moins un article avant d'imprimer");
       return;
     }
     persistProfile();
@@ -738,7 +632,7 @@
     printSheet.innerHTML = `
       <div class="print-header">
         <div style="font-size:16pt; font-weight:800;">BON DE COMMANDE PHARMACIE</div>
-        <div style="font-size:9.5pt; opacity:0.9;">Matériel de Stomathérapie · Commande Hebdomadaire</div>
+        <div style="font-size:9.5pt; opacity:0.9;">Matériel de Stomathérapie</div>
       </div>
       <div style="background:#f3f7fa; border:1px solid #d4e2ec; border-radius:8px; padding:10px 14px; margin-bottom:14px;">
         <div><strong>Patient(e) :</strong> ${escapeHtml(patient)}</div>
@@ -783,21 +677,21 @@
   function handleCopyText() {
     const items = getSelectedItems();
     if (items.length === 0) {
-      showToast("Sélectionnez au moins un article");
+      showToast("Ajoutez au moins un article");
       return;
     }
     persistProfile();
     const summary = buildPlainTextOrder(items);
     copyToClipboard(summary).then(
-      () => showToast("Récapitulatif copié pour SMS / WhatsApp ✓"),
-      () => showToast("Impossible de copier automatiquement")
+      () => showToast("Texte copié pour SMS / WhatsApp ✓"),
+      () => showToast("Impossible de copier")
     );
   }
 
   function handleSendEmail() {
     const items = getSelectedItems();
     if (items.length === 0) {
-      showToast("Sélectionnez au moins un article");
+      showToast("Ajoutez au moins un article");
       return;
     }
     persistProfile();
@@ -811,8 +705,18 @@
   }
 
   // =========================================================================
-  // CONFIGURATION MODAL (TABBED CATALOG CRUD + SETTINGS + JSON EXPORT/IMPORT)
+  // CONFIGURATION MODAL (ADD / EDIT / DELETE ANY ITEM + DEFAULTS + JSON)
   // =========================================================================
+  function switchConfigTab(tabName) {
+    elConfigTabs.forEach((btn) => {
+      const isActive = btn.dataset.configTab === tabName;
+      btn.classList.toggle("active", isActive);
+      btn.setAttribute("aria-selected", isActive ? "true" : "false");
+    });
+    elConfigPanels.forEach((panel) => {
+      panel.classList.toggle("active", panel.dataset.configPanel === tabName);
+    });
+  }
 
   function ensureCategoryOption(categoryName) {
     if (!elCfgProdCategory || !categoryName) return;
@@ -825,28 +729,16 @@
     }
   }
 
-  function switchConfigTab(tabName) {
-    elConfigTabs.forEach((btn) => {
-      const active = btn.dataset.configTab === tabName;
-      btn.classList.toggle("active", active);
-      btn.setAttribute("aria-selected", active ? "true" : "false");
-    });
-    elConfigPanels.forEach((panel) => {
-      panel.classList.toggle("active", panel.dataset.configPanel === tabName);
-    });
-  }
-
   function resetConfigProdForm() {
     if (!elConfigProdForm) return;
     elConfigProdForm.reset();
     if (elCfgProdId) elCfgProdId.value = "";
-    if (elCfgProdWeeklyQty) elCfgProdWeeklyQty.value = "0";
     if (elCfgFormTitle) elCfgFormTitle.textContent = "Ajouter un produit";
     if (elBtnCfgSaveProd) elBtnCfgSaveProd.textContent = "+ Ajouter au catalogue";
     if (elBtnCfgCancelEdit) elBtnCfgCancelEdit.classList.add("is-hidden");
   }
 
-  function startEditProduct(productId) {
+  function startEditingProduct(productId) {
     const prod = catalog.find((p) => p.id === productId);
     if (!prod) return;
     ensureCategoryOption(prod.category);
@@ -854,123 +746,98 @@
     if (elCfgProdCategory) elCfgProdCategory.value = prod.category;
     if (elCfgProdName) elCfgProdName.value = prod.name;
     if (elCfgProdDetail) elCfgProdDetail.value = prod.detail;
-    if (elCfgProdRef) elCfgProdRef.value = prod.ref;
-    if (elCfgProdGtin) elCfgProdGtin.value = prod.gtin;
-    if (elCfgProdWeeklyQty) elCfgProdWeeklyQty.value = String(getEffectiveWeeklyQty(prod));
-    if (elCfgFormTitle) elCfgFormTitle.textContent = `Modifier : ${prod.name}`;
-    if (elBtnCfgSaveProd) elBtnCfgSaveProd.textContent = "✓ Enregistrer la modification";
+    if (elCfgProdRef) elCfgProdRef.value = prod.ref === "---" ? "" : prod.ref;
+    if (elCfgProdGtin) elCfgProdGtin.value = prod.gtin === "---" ? "" : prod.gtin;
+    if (elCfgFormTitle) elCfgFormTitle.textContent = "Modifier le produit";
+    if (elBtnCfgSaveProd) elBtnCfgSaveProd.textContent = "✓ Enregistrer";
     if (elBtnCfgCancelEdit) elBtnCfgCancelEdit.classList.remove("is-hidden");
-
-    const modalBody = elConfigModal?.querySelector(".config-body");
-    if (modalBody) modalBody.scrollTop = 0;
+    elConfigProdForm?.scrollIntoView({ behavior: "smooth", block: "nearest" });
     elCfgProdName?.focus();
   }
 
-  function deleteCatalogProduct(productId) {
+  function deleteProductById(productId) {
     const prod = catalog.find((p) => p.id === productId);
     if (!prod) return;
-    if (!window.confirm(`Supprimer « ${prod.name} » (Réf. ${prod.ref}) du catalogue ?`)) {
-      return;
-    }
+    const confirmed = window.confirm(`Supprimer « ${prod.name} » du catalogue ?`);
+    if (!confirmed) return;
 
     catalog = catalog.filter((p) => p.id !== productId);
     saveCatalog();
 
-    delete quantities[productId];
-    if (weeklyPreset && Object.prototype.hasOwnProperty.call(weeklyPreset, productId)) {
-      delete weeklyPreset[productId];
-      if (Object.keys(weeklyPreset).length === 0) {
-        weeklyPreset = null;
-        try {
-          localStorage.removeItem(STORAGE_KEYS.WEEKLY_PRESET);
-        } catch {
-          // Ignore storage errors
-        }
-      } else {
-        saveJson(STORAGE_KEYS.WEEKLY_PRESET, weeklyPreset);
-      }
+    if (quantities[productId]) {
+      delete quantities[productId];
+      saveCart();
     }
-
     if (elCfgProdId && elCfgProdId.value === productId) {
       resetConfigProdForm();
     }
 
     renderAll();
     renderConfigProductList();
-    showToast("Article supprimé du catalogue ✓");
+    showToast(`« ${prod.name} » supprimé`);
   }
 
   function renderConfigProductList() {
     if (!elCfgProductList) return;
     const q = cfgSearchQuery.trim().toLowerCase();
-    const filtered = catalog.filter((p) => {
+    const list = catalog.filter((p) => {
       if (!q) return true;
       return (
         (p.name || "").toLowerCase().includes(q) ||
         (p.ref || "").toLowerCase().includes(q) ||
-        (p.gtin || "").toLowerCase().includes(q) ||
         (p.detail || "").toLowerCase().includes(q) ||
+        (p.gtin || "").toLowerCase().includes(q) ||
         (p.category || "").toLowerCase().includes(q)
       );
     });
 
-    if (elCfgCatalogCount) {
-      elCfgCatalogCount.textContent = q
-        ? `${filtered.length} / ${catalog.length} réf.`
-        : `${catalog.length} réf.`;
-    }
-
-    if (filtered.length === 0) {
-      elCfgProductList.innerHTML = `
-        <div class="cart-empty">Aucun article ne correspond à votre recherche.</div>
-      `;
+    if (list.length === 0) {
+      elCfgProductList.innerHTML = `<div class="cart-empty">Aucun article ne correspond à ce filtre.</div>`;
       return;
     }
 
-    elCfgProductList.innerHTML = filtered
-      .map((p) => {
-        const weeklyQty = getEffectiveWeeklyQty(p);
-        return `
-          <div class="cfg-product-item">
-            <div class="cfg-product-info">
-              <div class="cfg-product-title">
-                <span>${escapeHtml(p.name)}</span>
-                <span class="ref-badge">Réf. ${escapeHtml(p.ref || "---")}</span>
-                ${weeklyQty > 0 ? `<span class="preset-tag">Hebdo ×${weeklyQty}</span>` : ""}
-              </div>
-              <div class="cfg-product-meta">
-                ${escapeHtml(p.category)} · ${escapeHtml(p.detail || "---")} · GTIN ${escapeHtml(p.gtin || "---")}
-              </div>
-            </div>
-            <div class="cfg-product-actions">
-              <button type="button" class="btn btn-sm btn-outline" data-cfg-edit="${escapeHtml(p.id)}">✎ Modifier</button>
-              <button type="button" class="btn btn-sm btn-danger-soft" data-cfg-del="${escapeHtml(p.id)}">Supprimer</button>
+    elCfgProductList.innerHTML = list
+      .map(
+        (p) => `
+        <div class="cfg-product-item">
+          <div class="cfg-product-info">
+            <div class="cfg-product-title">${escapeHtml(p.name)}</div>
+            <div class="cfg-product-meta">
+              ${escapeHtml(p.category)} · Réf. ${escapeHtml(p.ref)} · ${escapeHtml(p.detail)}
             </div>
           </div>
-        `;
-      })
+          <div class="cfg-product-actions">
+            <button type="button" class="btn btn-sm btn-outline" data-cfg-edit="${escapeHtml(p.id)}">Modifier</button>
+            <button type="button" class="btn btn-sm btn-danger-soft" data-cfg-del="${escapeHtml(p.id)}">Supprimer</button>
+          </div>
+        </div>
+      `
+      )
       .join("");
 
     elCfgProductList.querySelectorAll("[data-cfg-edit]").forEach((btn) => {
-      btn.addEventListener("click", () => startEditProduct(btn.dataset.cfgEdit));
+      btn.addEventListener("click", () => startEditingProduct(btn.dataset.cfgEdit));
     });
     elCfgProductList.querySelectorAll("[data-cfg-del]").forEach((btn) => {
-      btn.addEventListener("click", () => deleteCatalogProduct(btn.dataset.cfgDel));
+      btn.addEventListener("click", () => deleteProductById(btn.dataset.cfgDel));
     });
   }
 
   function openConfigModal(initialTab = "catalog") {
     if (!elConfigModal) return;
     catalog.forEach((p) => ensureCategoryOption(p.category));
-    switchConfigTab(initialTab);
+    resetConfigProdForm();
     syncConfigProfileInputs();
     renderConfigProductList();
+    switchConfigTab(initialTab);
     elConfigModal.classList.add("open");
+    document.body.style.overflow = "hidden";
   }
 
   function closeConfigModal() {
     if (!elConfigModal) return;
     elConfigModal.classList.remove("open");
+    document.body.style.overflow = "";
     resetConfigProdForm();
   }
 
@@ -988,97 +855,64 @@
       }
     });
 
-    elConfigTabs.forEach((tabBtn) => {
-      tabBtn.addEventListener("click", () => {
-        switchConfigTab(tabBtn.dataset.configTab || "catalog");
-      });
+    elConfigTabs.forEach((btn) => {
+      btn.addEventListener("click", () => switchConfigTab(btn.dataset.configTab || "catalog"));
     });
-
-    elBtnCfgCancelEdit?.addEventListener("click", resetConfigProdForm);
 
     elCfgSearchInput?.addEventListener("input", (e) => {
       cfgSearchQuery = e.target.value;
       renderConfigProductList();
     });
 
+    elBtnCfgCancelEdit?.addEventListener("click", resetConfigProdForm);
+
     elConfigProdForm?.addEventListener("submit", (e) => {
       e.preventDefault();
       const editId = (elCfgProdId?.value || "").trim();
-      const category = elCfgProdCategory?.value || "Autres & Compresses";
       const name = (elCfgProdName?.value || "").trim();
-      const detail = (elCfgProdDetail?.value || "").trim() || "Boîte";
-      const ref = (elCfgProdRef?.value || "").trim() || "---";
-      const gtin = (elCfgProdGtin?.value || "").trim() || "---";
-      const weeklyQty = Math.max(0, Math.min(999, parseInt(elCfgProdWeeklyQty?.value, 10) || 0));
+      if (!name) return;
 
-      if (!name) {
-        showToast("Veuillez saisir un nom de produit");
-        return;
-      }
+      const product = sanitizeProduct({
+        id: editId || `custom_${Date.now()}`,
+        category: elCfgProdCategory?.value || "Autres & Compresses",
+        name,
+        detail: elCfgProdDetail?.value || "Boîte",
+        ref: elCfgProdRef?.value || "---",
+        gtin: elCfgProdGtin?.value || "---"
+      });
+      if (!product) return;
 
       if (editId) {
         const idx = catalog.findIndex((p) => p.id === editId);
-        if (idx === -1) return;
-        catalog[idx] = {
-          ...catalog[idx],
-          category,
-          name,
-          detail,
-          ref,
-          gtin,
-          weeklyPresetQty: weeklyQty
-        };
-        if (weeklyPreset && Object.keys(weeklyPreset).length > 0) {
-          if (weeklyQty > 0) weeklyPreset[editId] = weeklyQty;
-          else delete weeklyPreset[editId];
-          saveJson(STORAGE_KEYS.WEEKLY_PRESET, weeklyPreset);
-        }
-        saveCatalog();
-        resetConfigProdForm();
-        renderAll();
-        renderConfigProductList();
+        if (idx >= 0) catalog[idx] = product;
+        else catalog.unshift(product);
         showToast("Produit modifié ✓");
       } else {
-        const newProduct = {
-          id: `custom_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-          category,
-          name,
-          detail,
-          ref,
-          gtin,
-          weeklyPresetQty: weeklyQty,
-          monthlyPresetQty: weeklyQty
-        };
-        catalog.push(newProduct);
-        if (weeklyPreset && Object.keys(weeklyPreset).length > 0 && weeklyQty > 0) {
-          weeklyPreset[newProduct.id] = weeklyQty;
-          saveJson(STORAGE_KEYS.WEEKLY_PRESET, weeklyPreset);
-        }
-        saveCatalog();
-        resetConfigProdForm();
-        renderAll();
-        renderConfigProductList();
+        catalog.unshift(product);
         showToast("Produit ajouté au catalogue ✓");
       }
+
+      saveCatalog();
+      resetConfigProdForm();
+      renderAll();
+      renderConfigProductList();
     });
 
     document.getElementById("btnResetCatalog")?.addEventListener("click", () => {
-      if (!window.confirm("Restaurer le catalogue d'origine (57 références) ? Vos ajouts et modifications du catalogue seront remplacés.")) {
-        return;
-      }
+      const confirmed = window.confirm(
+        "Restaurer les 57 références d'origine ? Vos ajouts et suppressions seront réinitialisés."
+      );
+      if (!confirmed) return;
+
       catalog = cloneDefaultCatalog();
       saveCatalog();
-      weeklyPreset = null;
-      try {
-        localStorage.removeItem(STORAGE_KEYS.WEEKLY_PRESET);
-        localStorage.removeItem(STORAGE_KEYS.LEGACY_CUSTOM_PRODUCTS);
-      } catch {
-        // Ignore storage errors
-      }
+
       const validIds = new Set(catalog.map((p) => p.id));
       Object.keys(quantities).forEach((id) => {
         if (!validIds.has(id)) delete quantities[id];
       });
+      saveCart();
+
       cfgSearchQuery = "";
       if (elCfgSearchInput) elCfgSearchInput.value = "";
       resetConfigProdForm();
@@ -1089,14 +923,14 @@
 
     document.getElementById("btnCfgSaveDefaults")?.addEventListener("click", () => {
       profile = {
-        patientName: (elCfgPatientName?.value || "").trim(),
-        pharmacyName: (elCfgPharmacyName?.value || "").trim(),
-        pharmacyEmail: (elCfgPharmacyEmail?.value || "").trim(),
-        notes: (elCfgOrderNotes?.value || "").trim()
+        patientName: elCfgPatientName?.value || "",
+        pharmacyName: elCfgPharmacyName?.value || "",
+        pharmacyEmail: elCfgPharmacyEmail?.value || "",
+        notes: elCfgOrderNotes?.value || ""
       };
       saveJson(STORAGE_KEYS.PROFILE, profile);
       syncProfileInputs();
-      showToast("Coordonnées par défaut enregistrées ✓");
+      showToast("Coordonnées enregistrées ✓");
     });
 
     document.getElementById("btnExportConfig")?.addEventListener("click", () => {
@@ -1104,7 +938,6 @@
         version: 2,
         exportedAt: new Date().toISOString(),
         profile,
-        weeklyPreset,
         catalog
       };
       const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
@@ -1117,7 +950,7 @@
       a.click();
       a.remove();
       setTimeout(() => URL.revokeObjectURL(url), 4000);
-      showToast("Configuration exportée en JSON ✓");
+      showToast("Configuration exportée ✓");
     });
 
     elCfgImportFile?.addEventListener("change", (e) => {
@@ -1128,17 +961,12 @@
         try {
           const parsed = JSON.parse(String(reader.result || ""));
           let importedCatalog = null;
-          if (Array.isArray(parsed)) {
-            importedCatalog = parsed;
-          } else if (parsed && Array.isArray(parsed.catalog)) {
-            importedCatalog = parsed.catalog;
-          }
+          if (Array.isArray(parsed)) importedCatalog = parsed;
+          else if (parsed && Array.isArray(parsed.catalog)) importedCatalog = parsed.catalog;
 
           if (importedCatalog) {
             const cleanList = importedCatalog.map((p, idx) => sanitizeProduct(p, idx)).filter(Boolean);
-            if (cleanList.length === 0) {
-              throw new Error("Catalogue vide");
-            }
+            if (cleanList.length === 0) throw new Error("Catalogue vide");
             catalog = cleanList;
             saveCatalog();
             catalog.forEach((p) => ensureCategoryOption(p.category));
@@ -1147,40 +975,31 @@
             Object.keys(quantities).forEach((id) => {
               if (!validIds.has(id)) delete quantities[id];
             });
+            saveCart();
           }
 
-          if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-            if (parsed.weeklyPreset && typeof parsed.weeklyPreset === "object") {
-              weeklyPreset = parsed.weeklyPreset;
-              saveJson(STORAGE_KEYS.WEEKLY_PRESET, weeklyPreset);
-            } else if (parsed.weeklyPreset === null) {
-              weeklyPreset = null;
-              localStorage.removeItem(STORAGE_KEYS.WEEKLY_PRESET);
-            }
-
-            if (parsed.profile && typeof parsed.profile === "object") {
-              profile = {
-                patientName: String(parsed.profile.patientName || ""),
-                pharmacyName: String(parsed.profile.pharmacyName || ""),
-                pharmacyEmail: String(parsed.profile.pharmacyEmail || ""),
-                notes: String(parsed.profile.notes || "")
-              };
-              saveJson(STORAGE_KEYS.PROFILE, profile);
-              syncProfileInputs();
-              syncConfigProfileInputs();
-            }
+          if (parsed && typeof parsed === "object" && !Array.isArray(parsed) && parsed.profile && typeof parsed.profile === "object") {
+            profile = {
+              patientName: String(parsed.profile.patientName || ""),
+              pharmacyName: String(parsed.profile.pharmacyName || ""),
+              pharmacyEmail: String(parsed.profile.pharmacyEmail || ""),
+              notes: String(parsed.profile.notes || "")
+            };
+            saveJson(STORAGE_KEYS.PROFILE, profile);
+            syncProfileInputs();
+            syncConfigProfileInputs();
           }
 
           if (!importedCatalog && (!parsed || typeof parsed !== "object")) {
-            throw new Error("Format non reconnu");
+            throw new Error("Format invalide");
           }
 
           resetConfigProdForm();
           renderAll();
           renderConfigProductList();
-          showToast("Configuration importée avec succès ✓");
+          showToast("Configuration importée ✓");
         } catch {
-          showToast("Fichier JSON invalide ou incompatible");
+          showToast("Fichier JSON invalide");
         } finally {
           elCfgImportFile.value = "";
         }
@@ -1193,32 +1012,21 @@
     renderCatalog();
     renderCart();
     renderHistory();
-    renderPresetLabel();
   }
 
   // Event Listeners
   syncProfileInputs();
-  [elPatientName, elPharmacyName, elPharmacyEmail, elNotes].forEach((el) => {
+  [elPatientName, elNotes].forEach((el) => {
     el?.addEventListener("input", persistProfile);
-  });
-
-  elSearchInput?.addEventListener("input", (e) => {
-    searchQuery = e.target.value;
-    if (mobileView === "cart" && searchQuery.trim().length > 0) {
-      setMobileView("catalog");
-    }
-    renderCatalog();
   });
 
   elBtnMobileToggleView?.addEventListener("click", () => {
     setMobileView(mobileView === "cart" ? "catalog" : "cart");
   });
 
-  document.getElementById("btnWeeklyPreset")?.addEventListener("click", () => applyWeeklyPreset(1, true));
-  document.getElementById("btnTwoWeeksPreset")?.addEventListener("click", () => applyWeeklyPreset(2, true));
-  document.getElementById("btnSaveWeeklyPreset")?.addEventListener("click", saveCurrentAsWeeklyPreset);
-  document.getElementById("btnClearCart")?.addEventListener("click", () => {
+  elBtnClearCart?.addEventListener("click", () => {
     Object.keys(quantities).forEach((k) => delete quantities[k]);
+    saveCart();
     renderAll();
     showToast("Panier vidé");
   });
@@ -1231,7 +1039,5 @@
   document.getElementById("btnSendEmail")?.addEventListener("click", handleSendEmail);
 
   setupConfigModal();
-
-  // Pre-fill weekly dotation on initial open so user sees ready-to-order weekly cart immediately
-  applyWeeklyPreset(1, false);
+  renderAll();
 })();
