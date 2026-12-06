@@ -200,6 +200,22 @@
       .replace(/'/g, "&#39;");
   }
 
+  function getPatientName() {
+    return (elPatientName ? elPatientName.value : profile.patientName || "").trim();
+  }
+
+  function getPharmacyName() {
+    return (elPharmacyName ? elPharmacyName.value : profile.pharmacyName || "").trim();
+  }
+
+  function getPharmacyEmail() {
+    return (elPharmacyEmail ? elPharmacyEmail.value : profile.pharmacyEmail || "").trim();
+  }
+
+  function getOrderNotes() {
+    return (elNotes ? elNotes.value : profile.notes || "").trim();
+  }
+
   function syncProfileInputs() {
     if (elPatientName) elPatientName.value = profile.patientName || "";
     if (elPharmacyName) elPharmacyName.value = profile.pharmacyName || "";
@@ -216,10 +232,10 @@
 
   function persistProfile() {
     profile = {
-      patientName: elPatientName ? elPatientName.value : "",
-      pharmacyName: elPharmacyName ? elPharmacyName.value : "",
-      pharmacyEmail: elPharmacyEmail ? elPharmacyEmail.value : "",
-      notes: elNotes ? elNotes.value : ""
+      patientName: elPatientName ? elPatientName.value : (profile.patientName || ""),
+      pharmacyName: elPharmacyName ? elPharmacyName.value : (profile.pharmacyName || ""),
+      pharmacyEmail: elPharmacyEmail ? elPharmacyEmail.value : (profile.pharmacyEmail || ""),
+      notes: elNotes ? elNotes.value : (profile.notes || "")
     };
     saveJson(STORAGE_KEYS.PROFILE, profile);
   }
@@ -290,11 +306,12 @@
 
   function renderPresetLabel() {
     const btn = document.getElementById("btnWeeklyPreset");
-    if (btn) {
-      btn.textContent = weeklyPreset && Object.keys(weeklyPreset).length > 0
-        ? "★ Ma dotation hebdo"
-        : "⚡ Dotation hebdo";
-    }
+    if (!btn) return;
+    const hasCustom = Boolean(weeklyPreset && Object.keys(weeklyPreset).length > 0);
+    btn.textContent = hasCustom ? "★ Hebdo" : "Hebdo";
+    btn.title = hasCustom
+      ? "Charger votre dotation hebdomadaire personnalisée"
+      : "Charger la dotation hebdomadaire";
   }
 
   function setQuantity(productId, nextQty) {
@@ -307,20 +324,12 @@
     renderAll();
   }
 
-  function renderVisualStripHighlights() {
-    document.querySelectorAll(".visual-card").forEach((card) => {
-      const cat = card.dataset.cat;
-      card.classList.toggle("active", activeCategory === cat);
-    });
-  }
-
   function renderCategoryChips() {
     if (!elCategoryChips) return;
     const all = getAllProducts();
-    const baseCats = Array.isArray(window.STOMA_CATEGORIES)
-      ? window.STOMA_CATEGORIES.map((c) => c.id)
-      : [];
-    const cats = [...baseCats];
+    const baseCats = Array.isArray(window.STOMA_CATEGORIES) ? window.STOMA_CATEGORIES : [];
+    const catMetaMap = new Map(baseCats.map((c) => [c.id, c]));
+    const cats = baseCats.map((c) => c.id);
     all.forEach((p) => {
       if (p.category && !cats.includes(p.category)) cats.push(p.category);
     });
@@ -328,19 +337,34 @@
     const totalSelected = getSelectedItems().length;
     let html = `
       <button type="button" class="chip ${activeCategory === "ALL" ? "active" : ""}" data-cat="ALL">
-        Toutes <span class="count-pill">${all.length}</span>
-        ${totalSelected > 0 ? `<span class="sel-pill">${totalSelected}</span>` : ""}
+        <span class="chip-main">
+          <span class="chip-dot" aria-hidden="true"></span>
+          <span class="chip-label">Toutes</span>
+        </span>
+        <span class="chip-badges">
+          <span class="count-pill">${all.length}</span>
+          ${totalSelected > 0 ? `<span class="sel-pill">${totalSelected}</span>` : ""}
+        </span>
       </button>
     `;
 
     cats.forEach((catId) => {
       const catItems = all.filter((p) => p.category === catId);
       if (catItems.length === 0) return;
+      const meta = catMetaMap.get(catId);
+      const label = meta?.title || catId;
+      const thumb = meta?.image || "assets/cat-accessories.jpg";
       const selCount = catItems.filter((p) => (quantities[p.id] || 0) > 0).length;
       html += `
-        <button type="button" class="chip ${activeCategory === catId ? "active" : ""}" data-cat="${escapeHtml(catId)}">
-          ${escapeHtml(catId)} <span class="count-pill">${catItems.length}</span>
-          ${selCount > 0 ? `<span class="sel-pill">${selCount}</span>` : ""}
+        <button type="button" class="chip ${activeCategory === catId ? "active" : ""}" data-cat="${escapeHtml(catId)}" title="${escapeHtml(label)}">
+          <span class="chip-main">
+            <img class="chip-thumb" src="${escapeHtml(thumb)}" alt="" />
+            <span class="chip-label">${escapeHtml(label)}</span>
+          </span>
+          <span class="chip-badges">
+            <span class="count-pill">${catItems.length}</span>
+            ${selCount > 0 ? `<span class="sel-pill">${selCount}</span>` : ""}
+          </span>
         </button>
       `;
     });
@@ -425,10 +449,7 @@
           <div class="category-header">
             <div class="category-header-left">
               <img src="${escapeHtml(meta.image)}" alt="" />
-              <div>
-                <h2>${escapeHtml(meta.title)}</h2>
-                <p>${escapeHtml(meta.subtitle)}</p>
-              </div>
+              <h2>${escapeHtml(meta.title)}</h2>
             </div>
             <span class="category-badge">${escapeHtml(meta.badge)} · ${items.length} réf.</span>
           </div>
@@ -442,19 +463,19 @@
         const isWeeklyRecommended = weeklyQty > 0;
         html += `
           <article class="product-card ${isSelected ? "selected" : ""}">
-            <div>
-              <div class="product-top">
-                <span class="ref-badge">Réf. ${escapeHtml(p.ref || "---")}</span>
+            <div class="product-main">
+              <div class="product-title-row">
+                <h3 class="product-name">${escapeHtml(p.name)}</h3>
                 ${isWeeklyRecommended ? `<span class="preset-tag">Hebdo</span>` : ""}
               </div>
-              <h3 class="product-name">${escapeHtml(p.name)}</h3>
-              <div class="product-detail">${escapeHtml(p.detail)}</div>
+              <div class="product-meta-row">
+                <span class="ref-badge">Réf. ${escapeHtml(p.ref || "---")}</span>
+                <span class="meta-sep" aria-hidden="true">·</span>
+                <span class="product-detail">${escapeHtml(p.detail)}</span>
+                ${p.gtin && p.gtin !== "---" ? `<span class="meta-sep" aria-hidden="true">·</span><button type="button" class="copy-gtin-btn" data-gtin="${escapeHtml(p.gtin)}" title="Copier le code GTIN">GTIN ${escapeHtml(p.gtin)}</button>` : ""}
+              </div>
             </div>
             <div class="product-controls">
-              <div class="product-gtin">
-                <span>GTIN : ${escapeHtml(p.gtin || "---")}</span>
-                ${p.gtin && p.gtin !== "---" ? `<button type="button" class="copy-gtin-btn" data-gtin="${escapeHtml(p.gtin)}">Copier GTIN</button>` : ""}
-              </div>
               <div class="qty-stepper">
                 <button type="button" data-dec="${escapeHtml(p.id)}" aria-label="Diminuer la quantité">−</button>
                 <input type="number" min="0" max="999" value="${qty}" data-input="${escapeHtml(p.id)}" aria-label="Quantité pour ${escapeHtml(p.name)}" />
@@ -500,11 +521,11 @@
     const totalBoxes = selected.reduce((s, x) => s + x.quantity, 0);
 
     if (elCartStats) {
-      elCartStats.textContent = `${selected.length} réf. · ${totalBoxes} boîte${totalBoxes > 1 ? "s" : ""}`;
+      elCartStats.textContent = `${selected.length} réf. · ${totalBoxes} b.`;
     }
     if (elMobileStats) {
       elMobileStats.textContent = selected.length > 0
-        ? `${selected.length} réf. (${totalBoxes} b.)`
+        ? `${selected.length} réf. · ${totalBoxes} b.`
         : "Panier vide";
     }
     if (!elCartList) return;
@@ -512,7 +533,7 @@
     if (selected.length === 0) {
       elCartList.innerHTML = `
         <div class="cart-empty">
-          Votre panier est vide.<br/>Utilisez <strong>Dotation hebdo</strong> ou ajustez vos quantités dans le catalogue.
+          Panier vide.<br/>Utilisez <strong>Hebdo</strong> ou ajustez les quantités.
         </div>
       `;
       return;
@@ -550,7 +571,7 @@
   function renderHistory() {
     if (!elHistoryList) return;
     if (!orderHistory || orderHistory.length === 0) {
-      elHistoryList.innerHTML = `<p style="margin:0; font-size:13px; color:var(--text-muted);">Aucune commande enregistrée pour l'instant.</p>`;
+      elHistoryList.innerHTML = `<p style="margin:0; font-size:12.5px; color:var(--ink-muted);">Aucune commande enregistrée.</p>`;
       return;
     }
 
@@ -574,7 +595,7 @@
             <div class="history-meta">${escapeHtml(itemsPreview)}</div>
             <div class="history-actions">
               <button type="button" class="btn btn-sm btn-outline" data-reorder="${escapeHtml(entry.id)}">↻ Recommander</button>
-              <button type="button" class="btn btn-sm btn-teal" data-repdf="${escapeHtml(entry.id)}">PDF</button>
+              <button type="button" class="btn btn-sm btn-primary" data-repdf="${escapeHtml(entry.id)}">PDF</button>
               <button type="button" class="btn btn-sm btn-danger-soft" data-delhist="${escapeHtml(entry.id)}" aria-label="Supprimer de l'historique">✕</button>
             </div>
           </div>
@@ -631,9 +652,9 @@
     const entry = {
       id: "ord_" + Date.now(),
       timestamp: Date.now(),
-      patientName: (elPatientName?.value || "").trim(),
-      pharmacyName: (elPharmacyName?.value || "").trim(),
-      notes: (elNotes?.value || "").trim(),
+      patientName: getPatientName(),
+      pharmacyName: getPharmacyName(),
+      notes: getOrderNotes(),
       totalBoxes: items.reduce((s, i) => s + i.quantity, 0),
       items: items.map((i) => ({
         id: i.id,
@@ -651,9 +672,9 @@
 
   function buildPlainTextOrder(items) {
     const today = new Date().toLocaleDateString("fr-FR");
-    const patient = ((elPatientName?.value || "").trim() || "Non renseigné").toUpperCase();
-    const pharmacy = (elPharmacyName?.value || "").trim();
-    const notes = (elNotes?.value || "").trim();
+    const patient = (getPatientName() || "Non renseigné").toUpperCase();
+    const pharmacy = getPharmacyName();
+    const notes = getOrderNotes();
     const totalBoxes = items.reduce((s, i) => s + i.quantity, 0);
 
     const lines = [
@@ -715,9 +736,9 @@
     persistProfile();
     recordOrderInHistory(items);
     downloadOrderPdf(
-      elPatientName?.value || "",
-      elPharmacyName?.value || "",
-      elNotes?.value || "",
+      getPatientName(),
+      getPharmacyName(),
+      getOrderNotes(),
       items
     );
     showToast("Bon de commande PDF téléchargé ✓");
@@ -733,9 +754,9 @@
     recordOrderInHistory(items);
 
     const today = new Date().toLocaleDateString("fr-FR");
-    const patient = ((elPatientName?.value || "").trim() || "Non renseigné").toUpperCase();
-    const pharmacy = (elPharmacyName?.value || "").trim();
-    const notes = (elNotes?.value || "").trim();
+    const patient = (getPatientName() || "Non renseigné").toUpperCase();
+    const pharmacy = getPharmacyName();
+    const notes = getOrderNotes();
     const totalBoxes = items.reduce((s, i) => s + i.quantity, 0);
 
     const printSheet = document.getElementById("printSheet");
@@ -808,8 +829,8 @@
     persistProfile();
     recordOrderInHistory(items);
     const today = new Date().toLocaleDateString("fr-FR");
-    const patient = (elPatientName?.value || "").trim() || "Patient";
-    const to = encodeURIComponent((elPharmacyEmail?.value || "").trim());
+    const patient = getPatientName() || "Patient";
+    const to = encodeURIComponent(getPharmacyEmail());
     const subject = encodeURIComponent(`Commande Matériel de Stomie - ${patient} (${today})`);
     const body = encodeURIComponent(buildPlainTextOrder(items));
     window.location.href = `mailto:${to}?subject=${subject}&body=${body}`;
@@ -846,7 +867,7 @@
     elConfigProdForm.reset();
     if (elCfgProdId) elCfgProdId.value = "";
     if (elCfgProdWeeklyQty) elCfgProdWeeklyQty.value = "0";
-    if (elCfgFormTitle) elCfgFormTitle.textContent = "Ajouter ou modifier un produit";
+    if (elCfgFormTitle) elCfgFormTitle.textContent = "Ajouter un produit";
     if (elBtnCfgSaveProd) elBtnCfgSaveProd.textContent = "+ Ajouter au catalogue";
     if (elBtnCfgCancelEdit) elBtnCfgCancelEdit.classList.add("is-hidden");
   }
@@ -966,6 +987,7 @@
 
   function openConfigModal(initialTab = "catalog") {
     if (!elConfigModal) return;
+    catalog.forEach((p) => ensureCategoryOption(p.category));
     switchConfigTab(initialTab);
     syncConfigProfileInputs();
     renderConfigProductList();
@@ -1194,7 +1216,6 @@
   }
 
   function renderAll() {
-    renderVisualStripHighlights();
     renderCategoryChips();
     renderCatalog();
     renderCart();
@@ -1213,15 +1234,6 @@
     renderCatalog();
   });
 
-  document.querySelectorAll(".visual-card").forEach((card) => {
-    card.addEventListener("click", () => {
-      const cat = card.dataset.cat;
-      activeCategory = activeCategory === cat ? "ALL" : cat;
-      renderAll();
-    });
-  });
-
-  document.getElementById("btnHeroWeekly")?.addEventListener("click", () => applyWeeklyPreset(1, true));
   document.getElementById("btnWeeklyPreset")?.addEventListener("click", () => applyWeeklyPreset(1, true));
   document.getElementById("btnTwoWeeksPreset")?.addEventListener("click", () => applyWeeklyPreset(2, true));
   document.getElementById("btnSaveWeeklyPreset")?.addEventListener("click", saveCurrentAsWeeklyPreset);
