@@ -28,6 +28,9 @@ class StomaProductRepository @Inject constructor(
     private val file: File
         get() = File(context.filesDir, "stoma_catalog.json")
 
+    private val versionFile: File
+        get() = File(context.filesDir, "stoma_catalog_version.txt")
+
     private val defaultProductsById: Map<String, StomaProduct> by lazy {
         StomaCatalog.DEFAULT_PRODUCTS.associateBy { it.id }
     }
@@ -61,6 +64,13 @@ class StomaProductRepository @Inject constructor(
                         needsMigration = true
                         defaultProductsById[id]?.monthlyPresetQty ?: 0
                     }
+                    val hasWeeklyField = obj.has("weeklyPresetQty")
+                    val weeklyQty = if (hasWeeklyField) {
+                        obj.optInt("weeklyPresetQty", 0)
+                    } else {
+                        needsMigration = true
+                        defaultProductsById[id]?.weeklyPresetQty ?: 0
+                    }
                     val rawProduct = StomaProduct(
                         id = id,
                         ref = obj.optString("ref", ""),
@@ -69,7 +79,8 @@ class StomaProductRepository @Inject constructor(
                         gtin = obj.optString("gtin", ""),
                         category = obj.optString("category", "Autre"),
                         defaultQty = obj.optInt("defaultQty", 1),
-                        monthlyPresetQty = presetQty
+                        monthlyPresetQty = presetQty,
+                        weeklyPresetQty = weeklyQty
                     )
                     val normalized = StomaCatalog.normalizeProduct(rawProduct)
                     if (normalized != rawProduct) {
@@ -87,6 +98,7 @@ class StomaProductRepository @Inject constructor(
                 }
             } else {
                 saveInternal(StomaCatalog.DEFAULT_PRODUCTS)
+                writeCatalogVersionMarker()
                 StomaCatalog.DEFAULT_PRODUCTS
             }
         } catch (e: Exception) {
@@ -116,6 +128,7 @@ class StomaProductRepository @Inject constructor(
                     put("category", p.category)
                     put("defaultQty", p.defaultQty)
                     put("monthlyPresetQty", p.monthlyPresetQty)
+                    put("weeklyPresetQty", p.weeklyPresetQty)
                 }
                 jsonArray.put(obj)
             }
@@ -124,6 +137,39 @@ class StomaProductRepository @Inject constructor(
         } catch (e: Exception) {
             e.printStackTrace()
         }
+    }
+
+    private fun writeCatalogVersionMarker() {
+        try {
+            val temp = File(context.filesDir, "stoma_catalog_version.tmp")
+            writeTextAtomically(versionFile, temp, StomaCatalog.CATALOG_VERSION)
+        } catch (e: Exception) {
+            e.printStackTrace()
+        }
+    }
+
+    /**
+     * Upgrades existing v1 (60mm) catalogs on device to the full Mio Click 50mm + Brava catalog
+     * while preserving any custom products created by the patient.
+     */
+    @Synchronized
+    fun upgradeCatalogToV2IfNeeded(): Boolean {
+        val currentVersion = try {
+            if (versionFile.exists()) versionFile.readText(Charsets.UTF_8).trim() else ""
+        } catch (_: Exception) {
+            ""
+        }
+        if (currentVersion == StomaCatalog.CATALOG_VERSION) return false
+
+        val current = _products.value
+        val defaultIds = StomaCatalog.DEFAULT_PRODUCTS.map { it.id }.toSet()
+        val customProducts = current.filter { product ->
+            product.id !in defaultIds && product.id !in StomaCatalog.LEGACY_V1_60MM_IDS
+        }
+        val upgraded = StomaCatalog.DEFAULT_PRODUCTS + customProducts
+        saveProducts(upgraded)
+        writeCatalogVersionMarker()
+        return true
     }
 
     fun addProduct(product: StomaProduct) {
@@ -151,6 +197,7 @@ class StomaProductRepository @Inject constructor(
 
     fun resetToDefaults() {
         saveProducts(StomaCatalog.DEFAULT_PRODUCTS)
+        writeCatalogVersionMarker()
     }
 
     fun saveCustomPreset(quantities: Map<String, Int>) {
@@ -165,4 +212,7 @@ class StomaProductRepository @Inject constructor(
 
     fun getEffectiveMonthlyPreset(): Map<String, Int> =
         loadCustomPreset().ifEmpty { StomaCatalog.getDefaultMonthlyPreset() }
+
+    fun getEffectiveWeeklyPreset(): Map<String, Int> =
+        StomaCatalog.getDefaultWeeklyPreset()
 }

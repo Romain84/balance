@@ -31,6 +31,7 @@ class StomaDataLayerTest {
     fun setUp() {
         context = ApplicationProvider.getApplicationContext()
         File(context.filesDir, "stoma_catalog.json").delete()
+        File(context.filesDir, "stoma_catalog_version.txt").delete()
         File(context.filesDir, "stoma_order_history.json").delete()
         File(context.filesDir, "stoma_custom_preset.json").delete()
     }
@@ -49,16 +50,19 @@ class StomaDataLayerTest {
             }
         }
 
-        val grise = products.first { it.id == "coloplast_114229" }
-        assertThat(grise.category).isEqualTo("Mio Click - Fermée 2 pièces")
-        assertThat(grise.name).isEqualTo("Poche fermée grise")
+        val griseMaxi50 = products.first { it.id == "coloplast_114139" }
+        assertThat(griseMaxi50.category).isEqualTo("Mio Click 50mm - Poches fermées")
+        assertThat(griseMaxi50.name).isEqualTo("Poche fermée grise Maxi")
+        assertThat(griseMaxi50.gtin).isEqualTo("5701780170079")
 
-        val noire = products.first { it.id == "coloplast_197329" }
-        assertThat(noire.category).isEqualTo("Mio Click - Fermée 2 pièces")
-        assertThat(noire.name).isEqualTo("Poche fermée noire")
+        val support50 = products.first { it.id == "coloplast_165650" }
+        assertThat(support50.category).isEqualTo("Mio Click 50mm - Supports")
+        assertThat(support50.gtin).isEqualTo("5708932612340")
 
         assertThat(products.first { it.id == "brava_120701" }.detail).contains("Boîte de 20")
-        assertThat(products.first { it.id == "brava_120501" }.name).isEqualTo("Pâte en tube (sans alcool)")
+        assertThat(products.first { it.id == "brava_120501" }.name).contains("Pâte en tube")
+        assertThat(products.first { it.id == "brava_120101" }.category).isEqualTo("Brava® - Protéger la peau")
+        assertThat(products.first { it.id == "coloplast_098060" }.category).isEqualTo("Brava® - Faciliter le quotidien")
         assertThat(products.first { it.id == "convatec_420062" }.detail).contains("17,5 × 17,5 cm")
         assertThat(products.first { it.id == "hollister_7737" }.name).isEqualTo("ADAPT spray retrait d'adhésif")
         assertThat(products.first { it.id == "molnlycke_mesoft" }.name).isEqualTo("Compresses non stériles Mölnlycke")
@@ -84,24 +88,32 @@ class StomaDataLayerTest {
     }
 
     @Test
-    fun getDefaultMonthlyPreset_containsExpectedProducts() {
-        val preset = StomaCatalog.getDefaultMonthlyPreset()
-        assertThat(preset["coloplast_114229"]).isEqualTo(2)
-        assertThat(preset["coloplast_165690"]).isEqualTo(1)
-        assertThat(preset["brava_120701"]).isEqualTo(1)
-        assertThat(preset["molnlycke_mesoft"]).isEqualTo(1)
+    fun getDefaultMonthlyAndWeeklyPresets_containExpectedProducts() {
+        val monthly = StomaCatalog.getDefaultMonthlyPreset()
+        assertThat(monthly["coloplast_114139"]).isEqualTo(2)
+        assertThat(monthly["coloplast_165650"]).isEqualTo(2)
+        assertThat(monthly["brava_120701"]).isEqualTo(1)
+        assertThat(monthly["brava_120101"]).isEqualTo(1)
+        assertThat(monthly["molnlycke_mesoft"]).isEqualTo(1)
+
+        val weekly = StomaCatalog.getDefaultWeeklyPreset()
+        assertThat(weekly["coloplast_114139"]).isEqualTo(1)
+        assertThat(weekly["coloplast_165650"]).isEqualTo(1)
+        assertThat(weekly["brava_120701"]).isEqualTo(1)
+        assertThat(weekly["brava_120101"]).isEqualTo(1)
+        assertThat(weekly["molnlycke_mesoft"]).isEqualTo(1)
     }
 
     @Test
     fun productRepository_migratesLegacyMojibakeAndMissingPresetQty() {
         val legacyArray = JSONArray().apply {
             put(JSONObject().apply {
-                put("id", "coloplast_114229")
-                put("ref", "114229")
-                put("name", "Poche fermÃ©e gris")
-                put("detail", "Anneau 60mm / Maxi 530ml")
-                put("gtin", "5701780170109")
-                put("category", "Mio Click - FermÃ©e 2 piÃ¨ces")
+                put("id", "coloplast_114139")
+                put("ref", "114139")
+                put("name", "Poche fermÃ©e grise Maxi")
+                put("detail", "Anneau 50mm / Maxi 530ml Â· BoÃ®te de 30")
+                put("gtin", "5701780170079")
+                put("category", "Mio Click 50mm - Poches fermÃ©es")
                 put("defaultQty", 1)
             })
             put(JSONObject().apply {
@@ -121,9 +133,10 @@ class StomaDataLayerTest {
         assertThat(loaded).hasSize(2)
 
         val migratedDefault = loaded[0]
-        assertThat(migratedDefault.name).isEqualTo("Poche fermée grise")
-        assertThat(migratedDefault.category).isEqualTo("Mio Click - Fermée 2 pièces")
+        assertThat(migratedDefault.name).isEqualTo("Poche fermée grise Maxi")
+        assertThat(migratedDefault.category).isEqualTo("Mio Click 50mm - Poches fermées")
         assertThat(migratedDefault.monthlyPresetQty).isEqualTo(2)
+        assertThat(migratedDefault.weeklyPresetQty).isEqualTo(1)
 
         val migratedCustom = loaded[1]
         assertThat(migratedCustom.name).isEqualTo("Compresses Mölnlycke perso")
@@ -133,6 +146,13 @@ class StomaDataLayerTest {
         // Verify persisted JSON was migrated on disk
         val reloaded = StomaProductRepository(context).products.value
         assertThat(reloaded).isEqualTo(loaded)
+
+        // Verify upgrading v1 -> v2 catalog installs Mio Click 50mm + full Brava while preserving custom items
+        assertThat(repo.upgradeCatalogToV2IfNeeded()).isTrue()
+        assertThat(repo.upgradeCatalogToV2IfNeeded()).isFalse()
+        assertThat(repo.products.value.any { it.id == "custom_item" }).isTrue()
+        assertThat(repo.products.value.any { it.id == "coloplast_114139" }).isTrue()
+        assertThat(repo.products.value.any { it.id == "brava_120951" }).isTrue()
     }
 
     @Test

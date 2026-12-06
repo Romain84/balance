@@ -85,6 +85,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -262,6 +263,10 @@ fun StomaOrderScreen(
     val customPreset by historyRepo.customPresetFlow.collectAsState()
     val trackingEvents by trackingRepo.eventsFlow.collectAsState()
 
+    LaunchedEffect(Unit) {
+        repository.upgradeCatalogToV2IfNeeded()
+    }
+
     var selectedTab by remember { mutableIntStateOf(0) }
     var patientName by remember(activeUser) {
         mutableStateOf(activeUser?.name ?: "")
@@ -313,6 +318,25 @@ fun StomaOrderScreen(
     val hasCustomPreset = customPreset.isNotEmpty()
     val effectiveMonthlyPreset = remember(customPreset) {
         if (customPreset.isNotEmpty()) customPreset else StomaCatalog.getDefaultMonthlyPreset()
+    }
+    val defaultWeeklyPreset = remember { StomaCatalog.getDefaultWeeklyPreset() }
+
+    fun applyWeeklyPreset() {
+        quantities.clear()
+        var appliedCount = 0
+        allProducts.forEach { prod ->
+            val qty = defaultWeeklyPreset[prod.id] ?: 0
+            if (qty > 0) {
+                quantities[prod.id] = qty
+                appliedCount++
+            }
+        }
+        val msg = if (appliedCount > 0) {
+            "Dotation hebdomadaire (1 sem.) appliquée ✓"
+        } else {
+            "Aucun article du modèle hebdo trouvé"
+        }
+        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
     }
 
     fun applyPreset(multiplier: Int) {
@@ -562,6 +586,7 @@ fun StomaOrderScreen(
                         QuickOrderPresetsBar(
                             hasCustomPreset = hasCustomPreset,
                             hasSelection = totalSelectedItems > 0,
+                            onApplyWeekly = { applyWeeklyPreset() },
                             onApplyMonthly = { applyPreset(multiplier = 1) },
                             onApplyTwoMonths = { applyPreset(multiplier = 2) },
                             onSaveAsPreset = {
@@ -594,7 +619,7 @@ fun StomaOrderScreen(
                         OutlinedTextField(
                             value = searchQuery,
                             onValueChange = { searchQuery = it },
-                            placeholder = { Text("Rechercher réf, nom, anneau 60mm…") },
+                            placeholder = { Text("Rechercher réf, nom, anneau 50mm…") },
                             leadingIcon = {
                                 Icon(
                                     imageVector = Icons.Default.Search,
@@ -675,44 +700,78 @@ fun StomaOrderScreen(
                         }
                     }
 
-                    // Products List
-                    items(filteredProducts, key = { it.id }) { product ->
-                        val currentQty = quantities[product.id] ?: 0
-                        val isSelected = currentQty > 0
-
-                        StomaProductCard(
-                            product = product,
-                            quantity = currentQty,
-                            isSelected = isSelected,
-                            onToggleSelect = {
-                                if (isSelected) {
-                                    quantities[product.id] = 0
-                                } else {
-                                    quantities[product.id] = product.defaultQty.coerceAtLeast(1)
+                    // Products List grouped by category
+                    val groupedProducts = filteredProducts.groupBy { it.category }
+                    groupedProducts.forEach { (categoryName, categoryItems) ->
+                        if (selectedCategory == null || selectedCategory == "Tous") {
+                            item(key = "header_$categoryName") {
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = ColoplastBlue.copy(alpha = 0.08f),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(top = 6.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = categoryName,
+                                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                            color = ColoplastBlue
+                                        )
+                                        Text(
+                                            text = "${categoryItems.size} réf.",
+                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                            color = TurquoiseTeal
+                                        )
+                                    }
                                 }
-                            },
-                            onIncrement = {
-                                quantities[product.id] = (quantities[product.id] ?: 0) + 1
-                            },
-                            onDecrement = {
-                                val current = quantities[product.id] ?: 0
-                                if (current > 1) {
-                                    quantities[product.id] = current - 1
-                                } else {
-                                    quantities[product.id] = 0
-                                }
-                            },
-                            onEditExactQty = {
-                                quantityDialogProduct = product
-                            },
-                            onEdit = {
-                                productToEdit = product
-                                showEditDialog = true
-                            },
-                            onDelete = {
-                                productToDelete = product
                             }
-                        )
+                        }
+
+                        items(categoryItems, key = { it.id }) { product ->
+                            val currentQty = quantities[product.id] ?: 0
+                            val isSelected = currentQty > 0
+
+                            StomaProductCard(
+                                product = product,
+                                quantity = currentQty,
+                                isSelected = isSelected,
+                                onToggleSelect = {
+                                    if (isSelected) {
+                                        quantities[product.id] = 0
+                                    } else {
+                                        quantities[product.id] = product.defaultQty.coerceAtLeast(1)
+                                    }
+                                },
+                                onIncrement = {
+                                    quantities[product.id] = (quantities[product.id] ?: 0) + 1
+                                },
+                                onDecrement = {
+                                    val current = quantities[product.id] ?: 0
+                                    if (current > 1) {
+                                        quantities[product.id] = current - 1
+                                    } else {
+                                        quantities[product.id] = 0
+                                    }
+                                },
+                                onEditExactQty = {
+                                    quantityDialogProduct = product
+                                },
+                                onEdit = {
+                                    productToEdit = product
+                                    showEditDialog = true
+                                },
+                                onDelete = {
+                                    productToDelete = product
+                                }
+                            )
+                        }
                     }
 
                     // Quick Add Card at bottom
@@ -1259,6 +1318,7 @@ private fun EstimatorMetricTile(
 private fun QuickOrderPresetsBar(
     hasCustomPreset: Boolean,
     hasSelection: Boolean,
+    onApplyWeekly: () -> Unit,
     onApplyMonthly: () -> Unit,
     onApplyTwoMonths: () -> Unit,
     onSaveAsPreset: () -> Unit,
@@ -1273,6 +1333,15 @@ private fun QuickOrderPresetsBar(
         LazyRow(
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
+            item {
+                PresetActionChip(
+                    label = "Hebdo (1 sem.)",
+                    icon = Icons.Default.ShoppingCart,
+                    containerColor = EmeraldGreen,
+                    contentColor = Color.White,
+                    onClick = onApplyWeekly
+                )
+            }
             item {
                 PresetActionChip(
                     label = if (hasCustomPreset) "Mensuel type ★" else "Mensuel type",
