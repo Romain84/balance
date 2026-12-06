@@ -100,13 +100,14 @@
   }
 
   const quantities = {};
-  let activeCategory = "ALL";
+  const collapsedCategories = new Set();
+  let mobileView = "catalog";
   let searchQuery = "";
   let cfgSearchQuery = "";
 
   // Main DOM References
+  const elAppShell = document.getElementById("appShell");
   const elCatalog = document.getElementById("catalogContainer");
-  const elCategoryChips = document.getElementById("categoryChips");
   const elSearchInput = document.getElementById("searchInput");
   const elPatientName = document.getElementById("patientName");
   const elPharmacyName = document.getElementById("pharmacyName");
@@ -115,6 +116,8 @@
   const elCartList = document.getElementById("cartList");
   const elCartStats = document.getElementById("cartStats");
   const elMobileStats = document.getElementById("mobileCartStats");
+  const elBtnMobileToggleView = document.getElementById("btnMobileToggleView");
+  const elMobileToggleLabel = document.getElementById("mobileToggleLabel");
   const elHistoryList = document.getElementById("historyList");
   const elToast = document.getElementById("toast");
 
@@ -324,58 +327,18 @@
     renderAll();
   }
 
-  function renderCategoryChips() {
-    if (!elCategoryChips) return;
-    const all = getAllProducts();
-    const baseCats = Array.isArray(window.STOMA_CATEGORIES) ? window.STOMA_CATEGORIES : [];
-    const catMetaMap = new Map(baseCats.map((c) => [c.id, c]));
-    const cats = baseCats.map((c) => c.id);
-    all.forEach((p) => {
-      if (p.category && !cats.includes(p.category)) cats.push(p.category);
-    });
-
-    const totalSelected = getSelectedItems().length;
-    let html = `
-      <button type="button" class="chip ${activeCategory === "ALL" ? "active" : ""}" data-cat="ALL">
-        <span class="chip-main">
-          <span class="chip-dot" aria-hidden="true"></span>
-          <span class="chip-label">Toutes</span>
-        </span>
-        <span class="chip-badges">
-          <span class="count-pill">${all.length}</span>
-          ${totalSelected > 0 ? `<span class="sel-pill">${totalSelected}</span>` : ""}
-        </span>
-      </button>
-    `;
-
-    cats.forEach((catId) => {
-      const catItems = all.filter((p) => p.category === catId);
-      if (catItems.length === 0) return;
-      const meta = catMetaMap.get(catId);
-      const label = meta?.title || catId;
-      const thumb = meta?.image || "assets/cat-accessories.jpg";
-      const selCount = catItems.filter((p) => (quantities[p.id] || 0) > 0).length;
-      html += `
-        <button type="button" class="chip ${activeCategory === catId ? "active" : ""}" data-cat="${escapeHtml(catId)}" title="${escapeHtml(label)}">
-          <span class="chip-main">
-            <img class="chip-thumb" src="${escapeHtml(thumb)}" alt="" />
-            <span class="chip-label">${escapeHtml(label)}</span>
-          </span>
-          <span class="chip-badges">
-            <span class="count-pill">${catItems.length}</span>
-            ${selCount > 0 ? `<span class="sel-pill">${selCount}</span>` : ""}
-          </span>
-        </button>
-      `;
-    });
-
-    elCategoryChips.innerHTML = html;
-    elCategoryChips.querySelectorAll(".chip").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        activeCategory = btn.dataset.cat || "ALL";
-        renderAll();
-      });
-    });
+  function setMobileView(view) {
+    mobileView = view === "cart" ? "cart" : "catalog";
+    if (elAppShell) {
+      elAppShell.dataset.mobileView = mobileView;
+    }
+    if (elBtnMobileToggleView) {
+      elBtnMobileToggleView.classList.toggle("active-cart", mobileView === "cart");
+    }
+    if (elMobileToggleLabel) {
+      elMobileToggleLabel.textContent = mobileView === "cart" ? "← Retour au catalogue" : "Voir le panier ▸";
+    }
+    window.scrollTo({ top: 0, behavior: "instant" });
   }
 
   function renderCatalog() {
@@ -387,7 +350,7 @@
       elCatalog.innerHTML = `
         <div class="card-box" style="text-align:center; padding:34px;">
           <p style="margin:0 0 12px; font-weight:700; color:var(--navy);">Votre catalogue est actuellement vide.</p>
-          <button type="button" class="btn btn-primary" id="btnOpenConfigFromEmpty">⚙️ Ouvrir la configuration</button>
+          <button type="button" class="btn btn-primary" id="btnOpenConfigFromEmpty">⚙ Ouvrir la configuration</button>
         </div>
       `;
       document.getElementById("btnOpenConfigFromEmpty")?.addEventListener("click", () => openConfigModal("catalog"));
@@ -395,8 +358,6 @@
     }
 
     const filtered = all.filter((p) => {
-      const catMatch = activeCategory === "ALL" || p.category === activeCategory;
-      if (!catMatch) return false;
       if (!q) return true;
       return (
         (p.name || "").toLowerCase().includes(q) ||
@@ -416,7 +377,6 @@
       `;
       document.getElementById("btnResetSearch")?.addEventListener("click", () => {
         searchQuery = "";
-        activeCategory = "ALL";
         if (elSearchInput) elSearchInput.value = "";
         renderAll();
       });
@@ -439,20 +399,24 @@
       if (items.length === 0) return;
       const meta = catMetaMap.get(catName) || {
         title: catName,
-        subtitle: "Produits complémentaires",
-        image: "assets/cat-accessories.jpg",
-        badge: "Catalogue"
+        image: "assets/cat-accessories.jpg"
       };
+      const selCount = items.filter((p) => (quantities[p.id] || 0) > 0).length;
+      const isOpen = q.length > 0 || !collapsedCategories.has(catName);
 
       html += `
-        <section class="category-section" data-section="${escapeHtml(catName)}">
-          <div class="category-header">
+        <details class="category-section" data-section="${escapeHtml(catName)}" ${isOpen ? "open" : ""}>
+          <summary class="category-header">
             <div class="category-header-left">
               <img src="${escapeHtml(meta.image)}" alt="" />
               <h2>${escapeHtml(meta.title)}</h2>
             </div>
-            <span class="category-badge">${escapeHtml(meta.badge)} · ${items.length} réf.</span>
-          </div>
+            <div class="category-header-right">
+              ${selCount > 0 ? `<span class="category-sel-badge">✓ ${selCount}</span>` : ""}
+              <span class="category-badge">${items.length}</span>
+              <span class="category-chevron" aria-hidden="true">▾</span>
+            </div>
+          </summary>
           <div class="product-grid">
       `;
 
@@ -486,10 +450,20 @@
         `;
       });
 
-      html += `</div></section>`;
+      html += `</div></details>`;
     });
 
     elCatalog.innerHTML = html;
+
+    elCatalog.querySelectorAll("details.category-section").forEach((det) => {
+      det.addEventListener("toggle", () => {
+        if (searchQuery.trim().length > 0) return;
+        const sec = det.dataset.section;
+        if (!sec) return;
+        if (det.open) collapsedCategories.delete(sec);
+        else collapsedCategories.add(sec);
+      });
+    });
 
     elCatalog.querySelectorAll("[data-inc]").forEach((btn) => {
       btn.addEventListener("click", () => {
@@ -1216,7 +1190,6 @@
   }
 
   function renderAll() {
-    renderCategoryChips();
     renderCatalog();
     renderCart();
     renderHistory();
@@ -1231,7 +1204,14 @@
 
   elSearchInput?.addEventListener("input", (e) => {
     searchQuery = e.target.value;
+    if (mobileView === "cart" && searchQuery.trim().length > 0) {
+      setMobileView("catalog");
+    }
     renderCatalog();
+  });
+
+  elBtnMobileToggleView?.addEventListener("click", () => {
+    setMobileView(mobileView === "cart" ? "catalog" : "cart");
   });
 
   document.getElementById("btnWeeklyPreset")?.addEventListener("click", () => applyWeeklyPreset(1, true));

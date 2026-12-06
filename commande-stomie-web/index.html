@@ -2,7 +2,7 @@
 <html lang="fr">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <title>Commande Stomie</title>
   <link rel="stylesheet" href="styles.css" />
 </head>
@@ -33,28 +33,22 @@
       <div class="header-actions">
         <button type="button" class="btn btn-ghost" id="btnWeeklyPreset" title="Charger la dotation hebdomadaire">Hebdo</button>
         <button type="button" class="btn btn-ghost" id="btnTwoWeeksPreset" title="Charger la dotation sur 2 semaines">×2</button>
-        <button type="button" class="btn btn-outline" id="btnOpenConfig">⚙ Config</button>
-        <button type="button" class="btn btn-primary" id="btnHeaderPdf">PDF Pharmacie</button>
+        <button type="button" class="btn btn-outline" id="btnOpenConfig" aria-label="Configuration">⚙ <span class="btn-label-desktop">Config</span></button>
+        <button type="button" class="btn btn-primary btn-desktop-only" id="btnHeaderPdf">PDF Pharmacie</button>
       </div>
     </div>
   </header>
 
-  <!-- 3-COLUMN WORKSPACE -->
-  <div class="app-shell">
+  <!-- 2-COLUMN WORKSPACE (1-COLUMN MOBILE WITH VIEW SWITCH) -->
+  <div class="app-shell" id="appShell" data-mobile-view="catalog">
     <main class="workspace-grid">
-      <!-- LEFT RAIL: CATEGORIES -->
-      <aside class="category-rail" aria-label="Catégories">
-        <div class="rail-header">Catégories</div>
-        <nav class="category-chips" id="categoryChips" aria-label="Filtrer par catégorie"></nav>
-      </aside>
-
-      <!-- CENTER: CATALOG BY CATEGORY -->
+      <!-- CATALOG ORGANIZED BY CATEGORY -->
       <section class="catalog-column" aria-label="Catalogue matériel">
         <div id="catalogContainer"></div>
       </section>
 
-      <!-- RIGHT STICKY SIDEBAR: ORDER SUMMARY & HISTORY -->
-      <aside class="sidebar-panel" aria-label="Bon de commande">
+      <!-- ORDER SUMMARY & HISTORY -->
+      <aside class="sidebar-panel" id="orderSidebar" aria-label="Bon de commande">
         <section class="card-box order-sidebar-card">
           <div class="order-header">
             <div class="card-title">
@@ -106,14 +100,14 @@
     </main>
   </div>
 
-  <!-- MOBILE STICKY BAR -->
-  <div class="mobile-sticky-bar">
-    <div class="mobile-bar-meta">
-      <span class="mobile-bar-label">Bon de Commande</span>
+  <!-- MOBILE STICKY BOTTOM BAR -->
+  <nav class="mobile-sticky-bar" aria-label="Navigation mobile">
+    <button type="button" class="mobile-view-btn" id="btnMobileToggleView">
+      <span class="mobile-bar-label" id="mobileToggleLabel">Voir le panier</span>
       <span id="mobileCartStats" class="mobile-bar-stats">0 réf.</span>
-    </div>
-    <button type="button" class="btn btn-primary btn-sm" id="btnMobileDownloadPdf">PDF Pharmacie</button>
-  </div>
+    </button>
+    <button type="button" class="btn btn-primary mobile-pdf-btn" id="btnMobileDownloadPdf">PDF Pharmacie</button>
+  </nav>
 
   <!-- CONFIGURATION MODAL -->
   <div
