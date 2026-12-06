@@ -3,188 +3,352 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Commande Hebdomadaire — Matériel de Stomie</title>
+  <title>Ma Commande Stomie · Hebdomadaire</title>
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
+  <!-- TOP HEADER BAR -->
+  <header class="top-header">
+    <div class="top-header-inner">
+      <div class="brand-group">
+        <div class="brand-mark" aria-hidden="true">
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 2v20M2 12h20" />
+          </svg>
+        </div>
+        <div>
+          <div class="brand-title">Ma Commande Stomie · Hebdomadaire</div>
+          <div class="brand-subtitle">SenSura® Mio Click 50 mm &amp; Gamme Brava®</div>
+        </div>
+      </div>
+
+      <div class="header-actions">
+        <button type="button" class="btn btn-outline" id="btnOpenConfig">
+          <span aria-hidden="true">⚙️</span> Configuration
+        </button>
+        <button type="button" class="btn btn-primary" id="btnHeaderPdf">
+          <span aria-hidden="true">📄</span> PDF Pharmacie
+        </button>
+      </div>
+    </div>
+  </header>
+
   <div class="app-shell">
-    <!-- HERO -->
-    <header class="hero">
-      <div>
-        <span class="hero-badge">Colostomie · Mio Click 50mm &amp; Gamme Brava®</span>
-        <h1>Commande Hebdomadaire Pharmacie</h1>
+    <!-- MINIMAL CALMING HERO STRIP -->
+    <section class="hero-strip" aria-label="Présentation et chargement rapide">
+      <div class="hero-content">
+        <span class="hero-pill">Dotation hebdomadaire · Pharmacie</span>
+        <h1>Préparez votre commande en toute sérénité</h1>
         <p>
-          Préparez en quelques clics votre dotation hebdomadaire avec vos références exactes
-          (anneau 50 mm, poches fermées, supports &amp; accessoires Brava®) et générez votre bon PDF A4 prêt pour la pharmacie.
+          Retrouvez vos références exactes (anneau 50 mm, supports et soins Brava®), ajustez vos quantités et générez votre bon PDF A4 prêt à transmettre.
         </p>
         <div class="hero-actions">
-          <button type="button" class="btn btn-teal" id="btnHeroWeekly">⚡ Charger ma dotation hebdo</button>
-          <button type="button" class="btn btn-ghost-light" id="btnHeroDownloadPdf">📄 Télécharger le PDF Pharmacie</button>
+          <button type="button" class="btn btn-teal" id="btnHeroWeekly">
+            ⚡ Charger ma dotation hebdo
+          </button>
         </div>
       </div>
-      <div class="hero-visual">
-        <img src="assets/hero-stoma.jpg" alt="Matériel de stomathérapie et organisation hebdomadaire" />
+      <div class="hero-thumb">
+        <img src="assets/hero-stoma.jpg" alt="Organisation hebdomadaire du matériel de stomathérapie" />
       </div>
-    </header>
-
-    <!-- VISUAL CATEGORY SHORTCUTS -->
-    <section class="visual-strip" aria-label="Accès rapide par famille">
-      <button type="button" class="visual-card" data-cat="Mio Click 50mm - Poches fermées">
-        <img src="assets/cat-pouch.jpg" alt="Poches fermées Mio Click 50mm" />
-        <div>
-          <h3>Poches fermées 50 mm</h3>
-          <span>Grises Midi/Maxi &amp; Transparente</span>
-        </div>
-      </button>
-
-      <button type="button" class="visual-card" data-cat="Mio Click 50mm - Supports">
-        <img src="assets/cat-wafer.jpg" alt="Supports Mio Click 50mm" />
-        <div>
-          <h3>Supports Mio Click 50 mm</h3>
-          <span>Plats, Semi-convexes &amp; Profonds</span>
-        </div>
-      </button>
-
-      <button type="button" class="visual-card" data-cat="Brava® Support Plus">
-        <img src="assets/cat-accessories.jpg" alt="Accessoires de la gamme Brava" />
-        <div>
-          <h3>Gamme complète Brava®</h3>
-          <span>Demi-lunes, anneaux, sprays &amp; pâtes</span>
-        </div>
-      </button>
     </section>
 
     <!-- MAIN WORKSPACE -->
     <main class="workspace-grid">
-      <!-- LEFT: CATALOG BY CATEGORY -->
-      <div>
-        <div class="toolbar-card">
-          <div class="search-row">
-            <div class="search-box">
-              <span class="search-icon">🔍</span>
-              <input
-                type="search"
-                id="searchInput"
-                placeholder="Rechercher par référence (114139, 165650…), nom, GTIN/CIP ou 50mm…"
-              />
-            </div>
-            <button type="button" class="btn btn-outline" id="btnOpenAddModal">+ Produit</button>
+      <!-- LEFT COLUMN: TOOLBAR + CATALOG -->
+      <div class="catalog-column">
+        <section class="toolbar-card" aria-label="Recherche et filtres">
+          <div class="search-box">
+            <span class="search-icon" aria-hidden="true">🔍</span>
+            <input
+              type="search"
+              id="searchInput"
+              placeholder="Rechercher par référence (114139, 165650…), nom, GTIN/CIP ou 50 mm…"
+              autocomplete="off"
+            />
           </div>
 
           <div class="preset-row">
-            <button type="button" class="btn btn-primary" id="btnWeeklyPreset">⚡ Dotation hebdo type</button>
-            <button type="button" class="btn btn-teal" id="btnTwoWeeksPreset">2 semaines (×2)</button>
-            <button type="button" class="btn btn-outline" id="btnSaveWeeklyPreset">💾 Sauvegarder comme ma commande hebdo</button>
+            <button type="button" class="btn btn-primary" id="btnWeeklyPreset">⚡ Dotation hebdo</button>
+            <button type="button" class="btn btn-teal-soft" id="btnTwoWeeksPreset">2 semaines (×2)</button>
+            <button type="button" class="btn btn-outline" id="btnSaveWeeklyPreset">★ Mémoriser ce panier</button>
             <button type="button" class="btn btn-danger-soft" id="btnClearCart">Vider</button>
           </div>
 
-          <div class="category-chips" id="categoryChips"></div>
-        </div>
+          <div class="visual-strip" aria-label="Accès rapide par famille">
+            <button type="button" class="visual-card" data-cat="Mio Click 50mm - Poches fermées">
+              <img src="assets/cat-pouch.jpg" alt="Poches fermées Mio Click 50 mm" />
+              <div class="visual-card-text">
+                <strong>Poches fermées 50 mm</strong>
+                <span>Grises Midi/Maxi &amp; Transparente</span>
+              </div>
+            </button>
+
+            <button type="button" class="visual-card" data-cat="Mio Click 50mm - Supports">
+              <img src="assets/cat-wafer.jpg" alt="Supports Mio Click 50 mm" />
+              <div class="visual-card-text">
+                <strong>Supports 50 mm</strong>
+                <span>Plats, Semi-convexes &amp; Profonds</span>
+              </div>
+            </button>
+
+            <button type="button" class="visual-card" data-cat="Brava® Support Plus">
+              <img src="assets/cat-accessories.jpg" alt="Accessoires de la gamme Brava" />
+              <div class="visual-card-text">
+                <strong>Gamme Brava®</strong>
+                <span>Demi-lunes, anneaux &amp; soins</span>
+              </div>
+            </button>
+          </div>
+
+          <div class="category-chips" id="categoryChips" aria-label="Filtrer par catégorie"></div>
+        </section>
 
         <div id="catalogContainer"></div>
       </div>
 
-      <!-- RIGHT: CART & PHARMACY PDF -->
+      <!-- RIGHT STICKY SIDEBAR: PHARMACY ORDER & HISTORY -->
       <aside class="sidebar-panel">
-        <section class="card-box">
-          <h2 class="card-title">
-            <span>Bon de Commande</span>
-            <span id="cartStats" style="font-size:13px; color:var(--teal);">0 réf. · 0 boîte</span>
-          </h2>
-
-          <div class="form-group">
-            <label for="patientName">Nom et Prénom du patient</label>
-            <input type="text" id="patientName" placeholder="Ex : ANGÉLIQUE DUPONT" />
-          </div>
-
-          <div class="form-group">
-            <label for="pharmacyName">Pharmacie (facultatif)</label>
-            <input type="text" id="pharmacyName" placeholder="Ex : Pharmacie Centrale" />
-          </div>
-
-          <div class="form-group">
-            <label for="pharmacyEmail">E-mail de la pharmacie (facultatif)</label>
-            <input type="email" id="pharmacyEmail" placeholder="commande@pharmacie.fr" />
-          </div>
-
-          <div class="form-group">
-            <label for="orderNotes">Consignes particulières (facultatif)</label>
-            <textarea id="orderNotes" rows="2" placeholder="Ex : Commande hebdomadaire · Retrait vendredi matin"></textarea>
+        <section class="card-box order-sidebar-card" aria-label="Bon de commande pharmacie">
+          <div class="card-title">
+            <h2>Bon de Commande Pharmacie</h2>
+            <span class="cart-stats-pill" id="cartStats">0 réf. · 0 boîte</span>
           </div>
 
           <div class="cart-list" id="cartList"></div>
 
+          <div class="sidebar-divider"></div>
+
+          <div class="sidebar-fields">
+            <div class="form-group">
+              <label for="patientName">Nom et Prénom du patient</label>
+              <input type="text" id="patientName" placeholder="Ex : ANGÉLIQUE DUPONT" />
+            </div>
+
+            <div class="form-grid-2">
+              <div class="form-group">
+                <label for="pharmacyName">Pharmacie</label>
+                <input type="text" id="pharmacyName" placeholder="Pharmacie Centrale" />
+              </div>
+              <div class="form-group">
+                <label for="pharmacyEmail">E-mail pharmacie</label>
+                <input type="email" id="pharmacyEmail" placeholder="commande@pharmacie.fr" />
+              </div>
+            </div>
+
+            <div class="form-group">
+              <label for="orderNotes">Consignes particulières (facultatif)</label>
+              <textarea id="orderNotes" rows="2" placeholder="Ex : Commande hebdomadaire · Retrait vendredi matin"></textarea>
+            </div>
+          </div>
+
           <div class="action-stack">
-            <button type="button" class="btn btn-primary" id="btnDownloadPdf" style="padding:13px 16px; font-size:15px;">
+            <button type="button" class="btn btn-primary btn-lg" id="btnDownloadPdf">
               📄 Télécharger le PDF Pharmacie
             </button>
             <div class="action-row-2">
               <button type="button" class="btn btn-navy" id="btnPrintPdf">🖨️ Imprimer / A4</button>
-              <button type="button" class="btn btn-outline" id="btnCopyText">📋 Copier SMS</button>
+              <button type="button" class="btn btn-outline" id="btnCopyText">📋 Copier texte</button>
             </div>
             <button type="button" class="btn btn-teal" id="btnSendEmail">✉️ Envoyer par E-mail</button>
           </div>
         </section>
 
-        <section class="card-box">
-          <h2 class="card-title">
+        <details class="card-box history-details">
+          <summary class="history-summary">
             <span>Historique récent</span>
-          </h2>
-          <div id="historyList"></div>
-        </section>
+            <span class="history-chevron" aria-hidden="true">▾</span>
+          </summary>
+          <div id="historyList" class="history-list"></div>
+        </details>
       </aside>
     </main>
   </div>
 
-  <!-- MOBILE BOTTOM BAR -->
+  <!-- MOBILE STICKY BOTTOM BAR -->
   <div class="mobile-sticky-bar">
-    <div>
-      <div style="font-size:12px; color:var(--text-muted); font-weight:600;">Commande Pharmacie</div>
-      <div id="mobileCartStats" style="font-size:14px; font-weight:800; color:var(--navy);">0 réf.</div>
+    <div class="mobile-bar-meta">
+      <span class="mobile-bar-label">Bon de Commande</span>
+      <span id="mobileCartStats" class="mobile-bar-stats">0 réf.</span>
     </div>
     <button type="button" class="btn btn-primary" id="btnMobileDownloadPdf">📄 PDF Pharmacie</button>
   </div>
 
-  <!-- MODAL ADD CUSTOM PRODUCT -->
-  <div class="modal-backdrop" id="addProductModal" role="dialog" aria-modal="true" aria-labelledby="addModalTitle">
-    <div class="modal-card">
-      <h2 id="addModalTitle" style="margin:0 0 14px; color:var(--navy); font-size:18px;">Ajouter un produit personnalisé</h2>
-      <form id="addProductForm">
-        <div class="form-group">
-          <label for="newProdCategory">Catégorie</label>
-          <select id="newProdCategory">
-            <option value="Mio Click 50mm - Poches fermées">Mio Click 50mm - Poches fermées</option>
-            <option value="Mio Click 50mm - Supports">Mio Click 50mm - Supports</option>
-            <option value="Brava® Support Plus">Brava® Support Plus</option>
-            <option value="Brava® - Prévenir les fuites">Brava® - Prévenir les fuites</option>
-            <option value="Brava® - Protéger la peau">Brava® - Protéger la peau</option>
-            <option value="Brava® - Faciliter le quotidien">Brava® - Faciliter le quotidien</option>
-            <option value="Autres & Compresses">Autres &amp; Compresses</option>
-          </select>
+  <!-- CONFIGURATION MODAL / DRAWER -->
+  <div
+    class="modal-backdrop"
+    id="configModal"
+    role="dialog"
+    aria-modal="true"
+    aria-labelledby="configModalTitle"
+  >
+    <div class="modal-card config-modal-card">
+      <div class="modal-header">
+        <div>
+          <h2 id="configModalTitle">⚙️ Configuration</h2>
+          <p class="modal-subtitle">Gérez votre catalogue personnel et vos coordonnées pharmacie</p>
         </div>
-        <div class="form-group">
-          <label for="newProdName">Nom du produit *</label>
-          <input type="text" id="newProdName" required placeholder="Ex : Compresses supplémentaires" />
-        </div>
-        <div class="form-group">
-          <label for="newProdDetail">Format / Conditionnement</label>
-          <input type="text" id="newProdDetail" placeholder="Ex : Boîte de 20 / 50mm" />
-        </div>
-        <div class="action-row-2">
-          <div class="form-group">
-            <label for="newProdRef">Référence</label>
-            <input type="text" id="newProdRef" placeholder="Ex : 114139" />
+        <button type="button" class="btn-close-modal" id="btnCloseConfig" aria-label="Fermer la configuration">✕</button>
+      </div>
+
+      <div class="config-tabs" role="tablist" aria-label="Sections de configuration">
+        <button
+          type="button"
+          class="config-tab active"
+          id="tabBtnCatalog"
+          data-config-tab="catalog"
+          role="tab"
+          aria-selected="true"
+        >
+          Catalogue : Ajouter / Supprimer
+        </button>
+        <button
+          type="button"
+          class="config-tab"
+          id="tabBtnSettings"
+          data-config-tab="settings"
+          role="tab"
+          aria-selected="false"
+        >
+          Infos &amp; Pharmacie
+        </button>
+      </div>
+
+      <div class="config-body">
+        <!-- TAB 1: CATALOG MANAGEMENT -->
+        <section class="config-tab-panel active" id="tabPanelCatalog" data-config-panel="catalog">
+          <form id="configProdForm" class="cfg-form-card">
+            <input type="hidden" id="cfgProdId" value="" />
+            <div class="cfg-form-header">
+              <strong id="cfgFormTitle">Ajouter ou modifier un produit</strong>
+              <span class="cfg-form-hint">Les modifications sont enregistrées localement dans votre navigateur.</span>
+            </div>
+
+            <div class="cfg-form-grid">
+              <div class="form-group">
+                <label for="cfgProdCategory">Catégorie</label>
+                <select id="cfgProdCategory">
+                  <option value="Mio Click 50mm - Poches fermées">Mio Click 50mm - Poches fermées</option>
+                  <option value="Mio Click 50mm - Supports">Mio Click 50mm - Supports</option>
+                  <option value="Brava® Support Plus">Brava® Support Plus</option>
+                  <option value="Brava® - Prévenir les fuites">Brava® - Prévenir les fuites</option>
+                  <option value="Brava® - Protéger la peau">Brava® - Protéger la peau</option>
+                  <option value="Brava® - Faciliter le quotidien">Brava® - Faciliter le quotidien</option>
+                  <option value="Autres & Compresses">Autres &amp; Compresses</option>
+                </select>
+              </div>
+
+              <div class="form-group">
+                <label for="cfgProdName">Nom du produit *</label>
+                <input type="text" id="cfgProdName" required placeholder="Ex : Poche fermée grise Maxi" />
+              </div>
+
+              <div class="form-group cfg-span-2">
+                <label for="cfgProdDetail">Format / Conditionnement</label>
+                <input type="text" id="cfgProdDetail" placeholder="Ex : Anneau 50mm · Boîte de 30" />
+              </div>
+
+              <div class="form-group">
+                <label for="cfgProdRef">Référence</label>
+                <input type="text" id="cfgProdRef" placeholder="Ex : 114139" />
+              </div>
+
+              <div class="form-group">
+                <label for="cfgProdGtin">Code GTIN / CIP</label>
+                <input type="text" id="cfgProdGtin" placeholder="Ex : 5701780170079" />
+              </div>
+
+              <div class="form-group">
+                <label for="cfgProdWeeklyQty">Quantité dotation hebdo</label>
+                <input type="number" id="cfgProdWeeklyQty" min="0" max="999" value="0" />
+              </div>
+            </div>
+
+            <div class="cfg-form-actions">
+              <button type="submit" class="btn btn-primary" id="btnCfgSaveProd">
+                + Ajouter au catalogue
+              </button>
+              <button type="button" class="btn btn-outline is-hidden" id="btnCfgCancelEdit">
+                Annuler la modification
+              </button>
+            </div>
+          </form>
+
+          <div class="cfg-list-toolbar">
+            <div class="search-box">
+              <span class="search-icon" aria-hidden="true">🔍</span>
+              <input
+                type="search"
+                id="cfgSearchInput"
+                placeholder="Filtrer les articles du catalogue (nom, réf., GTIN)…"
+                autocomplete="off"
+              />
+            </div>
+            <span class="cfg-count-badge" id="cfgCatalogCount"></span>
           </div>
-          <div class="form-group">
-            <label for="newProdGtin">Code GTIN / CIP</label>
-            <input type="text" id="newProdGtin" placeholder="Ex : 5701780..." />
+
+          <div class="cfg-product-list" id="cfgProductList"></div>
+
+          <div class="cfg-footer-bar">
+            <button type="button" class="btn btn-danger-soft" id="btnResetCatalog">
+              ↺ Restaurer le catalogue d'origine
+            </button>
           </div>
-        </div>
-        <div class="action-row-2" style="margin-top:12px;">
-          <button type="button" class="btn btn-outline" id="btnCloseAddModal">Annuler</button>
-          <button type="submit" class="btn btn-primary">Ajouter au panier</button>
-        </div>
-      </form>
+        </section>
+
+        <!-- TAB 2: PATIENT & PHARMACY DEFAULTS + JSON BACKUP -->
+        <section class="config-tab-panel" id="tabPanelSettings" data-config-panel="settings">
+          <div class="cfg-form-card">
+            <div class="cfg-form-header">
+              <strong>Coordonnées par défaut</strong>
+              <span class="cfg-form-hint">Pré-remplies automatiquement sur vos prochains bons de commande.</span>
+            </div>
+
+            <div class="form-group">
+              <label for="cfgPatientName">Nom et Prénom du patient</label>
+              <input type="text" id="cfgPatientName" placeholder="Ex : ANGÉLIQUE DUPONT" />
+            </div>
+
+            <div class="form-grid-2">
+              <div class="form-group">
+                <label for="cfgPharmacyName">Nom de la pharmacie</label>
+                <input type="text" id="cfgPharmacyName" placeholder="Ex : Pharmacie Centrale" />
+              </div>
+              <div class="form-group">
+                <label for="cfgPharmacyEmail">E-mail de la pharmacie</label>
+                <input type="email" id="cfgPharmacyEmail" placeholder="commande@pharmacie.fr" />
+              </div>
+            </div>
+
+            <div class="form-group">
+              <label for="cfgOrderNotes">Consignes par défaut</label>
+              <textarea id="cfgOrderNotes" rows="3" placeholder="Ex : Commande hebdomadaire · Retrait vendredi matin"></textarea>
+            </div>
+
+            <div class="cfg-form-actions">
+              <button type="button" class="btn btn-primary" id="btnCfgSaveDefaults">
+                ✓ Enregistrer les infos
+              </button>
+            </div>
+          </div>
+
+          <div class="cfg-backup-box">
+            <div>
+              <strong>Sauvegarde &amp; Transfert (JSON)</strong>
+              <p>Exportez ou importez votre catalogue personnalisé, votre dotation hebdo et vos infos pharmacie.</p>
+            </div>
+            <div class="cfg-backup-actions">
+              <button type="button" class="btn btn-outline" id="btnExportConfig">
+                📤 Exporter config JSON
+              </button>
+              <label class="btn btn-outline file-upload-btn" for="cfgImportFile">
+                📥 Importer config JSON
+                <input type="file" id="cfgImportFile" accept="application/json,.json" class="sr-only" />
+              </label>
+            </div>
+          </div>
+        </section>
+      </div>
     </div>
   </div>
 
