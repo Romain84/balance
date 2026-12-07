@@ -11,6 +11,7 @@ import time
 from typing import Any
 
 from .catalog_defaults import DEFAULT_CATEGORIES, DEFAULT_PRODUCTS
+from .const import DEFAULT_PATIENT_NAME
 
 PROFILE_KEYS = ("patientName", "pharmacyName", "pharmacyEmail", "notes")
 MAX_HISTORY_ORDERS = 100
@@ -165,9 +166,19 @@ class StomaDatabase:
                 )
 
                 for key in PROFILE_KEYS:
+                    default_val = DEFAULT_PATIENT_NAME if key == "patientName" else ""
                     conn.execute(
-                        "INSERT OR IGNORE INTO profile (key, value) VALUES (?, '')",
-                        (key,),
+                        "INSERT OR IGNORE INTO profile (key, value) VALUES (?, ?)",
+                        (key, default_val),
+                    )
+                # Ensure permanent default patient name is populated if currently blank
+                pat_row = conn.execute(
+                    "SELECT value FROM profile WHERE key = 'patientName'"
+                ).fetchone()
+                if pat_row is None or not str(pat_row["value"]).strip():
+                    conn.execute(
+                        "INSERT OR REPLACE INTO profile (key, value) VALUES ('patientName', ?)",
+                        (DEFAULT_PATIENT_NAME,),
                     )
 
     def close(self) -> None:
@@ -235,6 +246,8 @@ class StomaDatabase:
         for row in rows:
             if row["key"] in result:
                 result[row["key"]] = row["value"]
+        if not result["patientName"].strip():
+            result["patientName"] = DEFAULT_PATIENT_NAME
         return result
 
     def _row_to_order(self, row: sqlite3.Row) -> dict[str, Any]:
@@ -516,6 +529,8 @@ class StomaDatabase:
                 for key in PROFILE_KEYS:
                     if key in data:
                         val = str(data.get(key) or "")
+                        if key == "patientName" and not val.strip():
+                            val = DEFAULT_PATIENT_NAME
                         conn.execute(
                             "INSERT OR REPLACE INTO profile (key, value) VALUES (?, ?)",
                             (key, val),
@@ -538,7 +553,7 @@ class StomaDatabase:
                 str(patient_name).strip()
                 if patient_name is not None
                 else profile["patientName"].strip()
-            )
+            ) or DEFAULT_PATIENT_NAME
             final_pharmacy = (
                 str(pharmacy_name).strip()
                 if pharmacy_name is not None
@@ -735,6 +750,8 @@ class StomaDatabase:
                 if imported_profile is not None:
                     for key in PROFILE_KEYS:
                         val = str(imported_profile.get(key) or "")
+                        if key == "patientName" and not val.strip():
+                            val = DEFAULT_PATIENT_NAME
                         conn.execute(
                             "INSERT OR REPLACE INTO profile (key, value) VALUES (?, ?)",
                             (key, val),

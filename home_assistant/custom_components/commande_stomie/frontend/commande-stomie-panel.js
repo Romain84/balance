@@ -5,6 +5,7 @@
 
 const STATIC_BASE = "/commande_stomie_static";
 const DEFAULT_CAT_IMAGE = `${STATIC_BASE}/assets/cat-accessories.jpg`;
+const DEFAULT_PATIENT_NAME = "Angélique GAFFIERO";
 
 const PANEL_STYLES = `
 :host {
@@ -29,17 +30,21 @@ const PANEL_STYLES = `
   --danger-soft: #fef2f2;
   --danger-border: #fecaca;
   --header-h: 60px;
-  --radius-sm: 10px;
-  --radius: 16px;
-  --radius-lg: 20px;
-  --shadow-card: 0 1px 2px rgba(15, 23, 42, 0.03), 0 8px 24px -6px rgba(15, 23, 42, 0.05);
-  --shadow-lg: 0 24px 56px -12px rgba(15, 23, 42, 0.22);
+  --radius-sm: 11px;
+  --radius: 18px;
+  --radius-lg: 22px;
+  --shadow-card: 0 1px 2px rgba(0, 54, 91, 0.04), 0 10px 28px -8px rgba(0, 54, 91, 0.08);
+  --shadow-card-hover: 0 2px 6px rgba(0, 54, 91, 0.06), 0 14px 32px -10px rgba(0, 54, 91, 0.12);
+  --shadow-lg: 0 24px 56px -12px rgba(15, 23, 42, 0.24);
 
   display: block;
   width: 100%;
   height: 100%;
   min-height: 100dvh;
-  background: var(--bg);
+  background:
+    radial-gradient(circle at 92% 4%, rgba(0, 157, 168, 0.09), transparent 36%),
+    radial-gradient(circle at 8% 18%, rgba(0, 54, 91, 0.05), transparent 34%),
+    linear-gradient(180deg, #eff5fa 0%, #f6f9fc 48%, #edf3f8 100%);
   color: var(--ink);
   font-family: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
   font-size: 14px;
@@ -102,10 +107,21 @@ summary:focus-visible {
   top: 0;
   z-index: 60;
   height: var(--header-h);
-  background: rgba(255, 255, 255, 0.9);
-  backdrop-filter: blur(14px);
-  -webkit-backdrop-filter: blur(14px);
-  border-bottom: 1px solid rgba(226, 232, 240, 0.9);
+  background: rgba(255, 255, 255, 0.88);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  border-bottom: 1px solid rgba(214, 228, 240, 0.9);
+  box-shadow: 0 4px 18px -8px rgba(0, 54, 91, 0.1);
+}
+
+.top-header::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 3px;
+  background: linear-gradient(90deg, #00365b 0%, #009da8 55%, #007d6d 100%);
 }
 
 .top-header-inner {
@@ -324,12 +340,17 @@ summary:focus-visible {
 
 .category-section {
   background: var(--surface);
-  border: 1px solid var(--border);
+  border: 1px solid rgba(218, 230, 242, 0.95);
   border-radius: var(--radius);
   margin-bottom: 16px;
   overflow: hidden;
   box-shadow: var(--shadow-card);
-  transition: border-color 0.16s ease;
+  transition: border-color 0.18s ease, box-shadow 0.18s ease;
+}
+
+.category-section:hover {
+  border-color: rgba(188, 212, 232, 0.95);
+  box-shadow: var(--shadow-card-hover);
 }
 
 .category-header {
@@ -337,12 +358,12 @@ summary:focus-visible {
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 14px 18px;
-  background: linear-gradient(180deg, #ffffff 0%, #fafcfe 100%);
+  padding: 15px 18px;
+  background: linear-gradient(180deg, #ffffff 0%, #f7fbfe 100%);
   cursor: pointer;
   list-style: none;
   user-select: none;
-  transition: background 0.14s ease;
+  transition: background 0.16s ease;
 }
 
 .category-header::-webkit-details-marker {
@@ -576,11 +597,27 @@ summary:focus-visible {
 
 .card-box {
   background: var(--surface);
-  border: 1px solid var(--border);
+  border: 1px solid rgba(218, 230, 242, 0.95);
   border-radius: var(--radius);
   padding: 18px;
   box-shadow: var(--shadow-card);
   min-width: 0;
+}
+
+.order-sidebar-card {
+  position: relative;
+  overflow: hidden;
+  padding-top: 22px;
+}
+
+.order-sidebar-card::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 4px;
+  background: linear-gradient(90deg, #00365b 0%, #009da8 58%, #007d6d 100%);
 }
 
 .order-header {
@@ -1539,7 +1576,7 @@ const PANEL_TEMPLATE = `
           <div class="sidebar-fields">
             <div class="form-group">
               <label for="patientName">Patient</label>
-              <input type="text" id="patientName" placeholder="Nom et Prénom" />
+              <input type="text" id="patientName" value="${DEFAULT_PATIENT_NAME}" placeholder="Nom et Prénom" />
             </div>
 
             <div class="form-group">
@@ -1699,7 +1736,7 @@ const PANEL_TEMPLATE = `
 
             <div class="form-group">
               <label for="cfgPatientName">Patient</label>
-              <input type="text" id="cfgPatientName" placeholder="Nom et Prénom" />
+              <input type="text" id="cfgPatientName" value="${DEFAULT_PATIENT_NAME}" placeholder="Nom et Prénom" />
             </div>
 
             <div class="form-grid-2">
@@ -1770,7 +1807,12 @@ class CommandeStomiePanel extends HTMLElement {
     this._categories = [];
     this._catalog = [];
     this._quantities = {};
-    this._profile = { patientName: "", pharmacyName: "", pharmacyEmail: "", notes: "" };
+    this._profile = {
+      patientName: DEFAULT_PATIENT_NAME,
+      pharmacyName: "",
+      pharmacyEmail: "",
+      notes: ""
+    };
     this._orderHistory = [];
 
     this._collapsedCategories = new Set();
@@ -1918,8 +1960,9 @@ class CommandeStomiePanel extends HTMLElement {
       this._quantities = { ...state.cart };
     }
     if (state.profile && typeof state.profile === "object") {
+      const serverPatient = String(state.profile.patientName || "").trim();
       this._profile = {
-        patientName: String(state.profile.patientName || ""),
+        patientName: serverPatient || DEFAULT_PATIENT_NAME,
         pharmacyName: String(state.profile.pharmacyName || ""),
         pharmacyEmail: String(state.profile.pharmacyEmail || ""),
         notes: String(state.profile.notes || "")
@@ -1975,7 +2018,7 @@ class CommandeStomiePanel extends HTMLElement {
 
   _getPatientName() {
     const el = this._el("patientName");
-    return (el ? el.value : this._profile.patientName || "").trim();
+    return (el ? el.value : this._profile.patientName || "").trim() || DEFAULT_PATIENT_NAME;
   }
 
   _getPharmacyName() {
@@ -1994,7 +2037,7 @@ class CommandeStomiePanel extends HTMLElement {
   _syncProfileInputs() {
     const elPatient = this._el("patientName");
     const elNotes = this._el("orderNotes");
-    if (elPatient) elPatient.value = this._profile.patientName || "";
+    if (elPatient) elPatient.value = (this._profile.patientName || "").trim() || DEFAULT_PATIENT_NAME;
     if (elNotes) elNotes.value = this._profile.notes || "";
   }
 
@@ -2003,7 +2046,7 @@ class CommandeStomiePanel extends HTMLElement {
     const ph = this._el("cfgPharmacyName");
     const em = this._el("cfgPharmacyEmail");
     const nt = this._el("cfgOrderNotes");
-    if (p) p.value = this._profile.patientName || "";
+    if (p) p.value = (this._profile.patientName || "").trim() || DEFAULT_PATIENT_NAME;
     if (ph) ph.value = this._profile.pharmacyName || "";
     if (em) em.value = this._profile.pharmacyEmail || "";
     if (nt) nt.value = this._profile.notes || "";
