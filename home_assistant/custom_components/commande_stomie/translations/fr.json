@@ -1,0 +1,17 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Commande Stomie",
+        "description": "Ajoute l'outil de commande de matériel de stomathérapie dans la barre latérale avec sa base de données SQLite intégrée (catalogue, panier synchronisé, coordonnées et historique des commandes).",
+        "data": {
+          "sidebar_title": "Titre dans la barre latérale"
+        }
+      }
+    },
+    "abort": {
+      "already_configured": "L'intégration Commande Stomie est déjà configurée.",
+      "single_instance_allowed": "Une seule instance de Commande Stomie est autorisée."
+    }
+  }
+}
