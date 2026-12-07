@@ -977,7 +977,86 @@ summary:focus-visible {
 }
 
 .cfg-list-toolbar {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
   margin-bottom: 10px;
+}
+
+.cfg-vis-filters {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.cfg-filter-chip {
+  height: 30px;
+  padding: 0 11px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--ink-secondary);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.14s ease;
+}
+
+.cfg-filter-chip:hover {
+  border-color: var(--border-strong);
+  color: var(--navy);
+}
+
+.cfg-filter-chip.active {
+  background: var(--navy);
+  border-color: var(--navy);
+  color: #ffffff;
+}
+
+.cfg-cat-group-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 4px 4px;
+  margin-top: 8px;
+}
+
+.cfg-cat-group-head:first-child {
+  margin-top: 0;
+}
+
+.cfg-cat-group-title {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--navy);
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cfg-cat-toggle-btn {
+  height: 26px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface-subtle);
+  color: var(--ink-secondary);
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: all 0.14s ease;
+}
+
+.cfg-cat-toggle-btn:hover {
+  border-color: var(--navy);
+  color: var(--navy);
+  background: var(--navy-soft);
 }
 
 .search-box {
@@ -1030,6 +1109,39 @@ summary:focus-visible {
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: 12px;
+  transition: opacity 0.15s ease, background 0.15s ease, border-color 0.15s ease;
+}
+
+.cfg-product-item.is-hidden-item {
+  background: var(--surface-subtle);
+  border-style: dashed;
+  opacity: 0.72;
+}
+
+.cfg-product-item.is-hidden-item .cfg-product-title {
+  color: var(--ink-muted);
+  text-decoration: line-through;
+}
+
+.btn-vis-shown {
+  background: var(--emerald-soft);
+  color: var(--emerald);
+  border-color: var(--emerald-border);
+}
+
+.btn-vis-shown:hover:not(:disabled) {
+  background: #dff7ef;
+}
+
+.btn-vis-hidden {
+  background: var(--surface-muted);
+  color: var(--ink-muted);
+  border-color: var(--border-strong);
+}
+
+.btn-vis-hidden:hover:not(:disabled) {
+  background: #e2e8f0;
+  color: var(--navy);
 }
 
 .cfg-product-info {
@@ -1053,6 +1165,7 @@ summary:focus-visible {
   align-items: center;
   gap: 6px;
   flex-shrink: 0;
+  flex-wrap: wrap;
 }
 
 .cfg-footer-bar {
@@ -1060,7 +1173,10 @@ summary:focus-visible {
   padding-top: 12px;
   border-top: 1px solid var(--border);
   display: flex;
-  justify-content: flex-end;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
 }
 
 .cfg-backup-box {
@@ -1556,11 +1672,19 @@ const PANEL_TEMPLATE = `
               </svg>
               <input type="search" id="cfgSearchInput" placeholder="Filtrer dans la configuration…" autocomplete="off" />
             </div>
+            <div class="cfg-vis-filters" role="group" aria-label="Filtrer par visibilité">
+              <button type="button" class="cfg-filter-chip active" data-cfg-vis-filter="all">Tous</button>
+              <button type="button" class="cfg-filter-chip" data-cfg-vis-filter="visible">Visibles</button>
+              <button type="button" class="cfg-filter-chip" data-cfg-vis-filter="hidden">Masqués</button>
+            </div>
           </div>
 
           <div class="cfg-product-list" id="cfgProductList"></div>
 
           <div class="cfg-footer-bar">
+            <button type="button" class="btn btn-outline btn-sm is-hidden" id="btnShowAllProducts">
+              Tout afficher
+            </button>
             <button type="button" class="btn btn-danger-soft btn-sm" id="btnResetCatalog">
               ↺ Restaurer le catalogue d'origine
             </button>
@@ -1652,6 +1776,7 @@ class CommandeStomiePanel extends HTMLElement {
     this._collapsedCategories = new Set();
     this._mobileView = "catalog";
     this._cfgSearchQuery = "";
+    this._cfgVisFilter = "all";
 
     this._cartChain = Promise.resolve();
     this._profileSaveTimer = null;
@@ -1844,7 +1969,7 @@ class CommandeStomiePanel extends HTMLElement {
 
   _getSelectedItems() {
     return this._catalog
-      .filter((p) => (this._quantities[p.id] || 0) > 0)
+      .filter((p) => !p.hidden && (this._quantities[p.id] || 0) > 0)
       .map((p) => ({ ...p, quantity: this._quantities[p.id] }));
   }
 
@@ -1942,10 +2067,13 @@ class CommandeStomiePanel extends HTMLElement {
     const elCatalog = this._el("catalogContainer");
     if (!elCatalog) return;
 
-    if (this._catalog.length === 0) {
+    const visibleCatalog = this._catalog.filter((p) => !p.hidden);
+
+    if (visibleCatalog.length === 0) {
+      const msg = this._catalog.length === 0 ? "Catalogue vide" : "Tous les articles sont masqués";
       elCatalog.innerHTML = `
         <div class="card-box" style="text-align:center; padding:34px;">
-          <p style="margin:0 0 12px; font-weight:700; color:var(--navy);">Catalogue vide</p>
+          <p style="margin:0 0 12px; font-weight:700; color:var(--navy);">${escapeHtml(msg)}</p>
           <button type="button" class="btn btn-primary" id="btnOpenConfigFromEmpty">Ouvrir la configuration</button>
         </div>
       `;
@@ -1956,7 +2084,7 @@ class CommandeStomiePanel extends HTMLElement {
     const catMetaMap = new Map(this._categories.map((c) => [c.id, c]));
     const grouped = new Map();
     this._categories.forEach((c) => grouped.set(c.id, []));
-    this._catalog.forEach((p) => {
+    visibleCatalog.forEach((p) => {
       if (!grouped.has(p.category)) grouped.set(p.category, []);
       grouped.get(p.category).push(p);
     });
@@ -2398,11 +2526,52 @@ class CommandeStomiePanel extends HTMLElement {
     }
   }
 
+  async _toggleProductVisibility(productId) {
+    const prod = this._catalog.find((p) => p.id === productId);
+    if (!prod) return;
+    const nextHidden = !prod.hidden;
+    try {
+      const state = await this._api("POST", "products/visibility", {
+        productId,
+        hidden: nextHidden
+      });
+      this._applyState(state, true);
+      this._renderConfigProductList();
+      this._showToast(nextHidden ? `« ${prod.name} » masqué` : `« ${prod.name} » affiché ✓`);
+    } catch {
+      this._showToast("Erreur lors de la mise à jour");
+    }
+  }
+
+  async _toggleCategoryVisibility(categoryName, nextHidden) {
+    try {
+      const state = await this._api("POST", "products/visibility", {
+        category: categoryName,
+        hidden: nextHidden
+      });
+      this._applyState(state, true);
+      this._renderConfigProductList();
+      this._showToast(nextHidden ? "Catégorie masquée" : "Catégorie affichée ✓");
+    } catch {
+      this._showToast("Erreur lors de la mise à jour");
+    }
+  }
+
   _renderConfigProductList() {
     const elList = this._el("cfgProductList");
     if (!elList) return;
+    const prevScroll = elList.scrollTop;
+
+    const hiddenCount = this._catalog.filter((p) => p.hidden).length;
+    const btnShowAll = this._el("btnShowAllProducts");
+    if (btnShowAll) {
+      btnShowAll.classList.toggle("is-hidden", hiddenCount === 0);
+    }
+
     const q = this._cfgSearchQuery.trim().toLowerCase();
     const list = this._catalog.filter((p) => {
+      if (this._cfgVisFilter === "visible" && p.hidden) return false;
+      if (this._cfgVisFilter === "hidden" && !p.hidden) return false;
       if (!q) return true;
       return (
         (p.name || "").toLowerCase().includes(q) ||
@@ -2418,25 +2587,83 @@ class CommandeStomiePanel extends HTMLElement {
       return;
     }
 
-    elList.innerHTML = list
-      .map(
-        (p) => `
-        <div class="cfg-product-item">
-          <div class="cfg-product-info">
-            <div class="cfg-product-title">${escapeHtml(p.name)}</div>
-            <div class="cfg-product-meta">
-              ${escapeHtml(p.category)} · Réf. ${escapeHtml(p.ref)} · ${escapeHtml(p.detail)}
+    const eyeSvg = `
+      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z" />
+        <circle cx="12" cy="12" r="3" />
+      </svg>
+    `;
+    const eyeOffSvg = `
+      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M9.88 9.88a3 3 0 1 0 4.24 4.24" />
+        <path d="M10.73 5.08A10.43 10.43 0 0 1 12 5c7 0 10 7 10 7a13.16 13.16 0 0 1-1.67 2.68" />
+        <path d="M6.61 6.61A13.526 13.526 0 0 0 2 12s3 7 10 7a9.74 9.74 0 0 0 5.39-1.61" />
+        <line x1="2" y1="2" x2="22" y2="22" />
+      </svg>
+    `;
+
+    // Group displayed items by category order
+    const catMetaMap = new Map(this._categories.map((c) => [c.id, c]));
+    const grouped = new Map();
+    this._categories.forEach((c) => grouped.set(c.id, []));
+    list.forEach((p) => {
+      if (!grouped.has(p.category)) grouped.set(p.category, []);
+      grouped.get(p.category).push(p);
+    });
+
+    let html = "";
+    grouped.forEach((items, catName) => {
+      if (items.length === 0) return;
+      const meta = catMetaMap.get(catName);
+      const title = meta ? meta.title : catName;
+      const allInCat = this._catalog.filter((p) => p.category === catName);
+      const allHidden = allInCat.length > 0 && allInCat.every((p) => p.hidden);
+
+      html += `
+        <div class="cfg-cat-group-head">
+          <span class="cfg-cat-group-title">${escapeHtml(title)}</span>
+          <button type="button" class="cfg-cat-toggle-btn" data-cfg-cat-toggle="${escapeHtml(catName)}" data-cfg-cat-hide="${allHidden ? "0" : "1"}">
+            ${allHidden ? "Tout afficher" : "Tout masquer"}
+          </button>
+        </div>
+      `;
+
+      items.forEach((p) => {
+        const isHidden = Boolean(p.hidden);
+        html += `
+          <div class="cfg-product-item ${isHidden ? "is-hidden-item" : ""}">
+            <div class="cfg-product-info">
+              <div class="cfg-product-title">${escapeHtml(p.name)}</div>
+              <div class="cfg-product-meta">
+                Réf. ${escapeHtml(p.ref)} · ${escapeHtml(p.detail)}
+              </div>
+            </div>
+            <div class="cfg-product-actions">
+              <button type="button" class="btn btn-sm ${isHidden ? "btn-vis-hidden" : "btn-vis-shown"}" data-cfg-vis="${escapeHtml(p.id)}" aria-pressed="${isHidden ? "false" : "true"}" title="${isHidden ? "Afficher dans le catalogue" : "Masquer sans supprimer"}">
+                ${isHidden ? eyeOffSvg : eyeSvg}
+                <span>${isHidden ? "Masqué" : "Visible"}</span>
+              </button>
+              <button type="button" class="btn btn-sm btn-outline" data-cfg-edit="${escapeHtml(p.id)}">Modifier</button>
+              <button type="button" class="btn btn-sm btn-danger-soft" data-cfg-del="${escapeHtml(p.id)}">Supprimer</button>
             </div>
           </div>
-          <div class="cfg-product-actions">
-            <button type="button" class="btn btn-sm btn-outline" data-cfg-edit="${escapeHtml(p.id)}">Modifier</button>
-            <button type="button" class="btn btn-sm btn-danger-soft" data-cfg-del="${escapeHtml(p.id)}">Supprimer</button>
-          </div>
-        </div>
-      `
-      )
-      .join("");
+        `;
+      });
+    });
 
+    elList.innerHTML = html;
+    elList.scrollTop = prevScroll;
+
+    elList.querySelectorAll("[data-cfg-cat-toggle]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const cat = btn.dataset.cfgCatToggle;
+        const hide = btn.dataset.cfgCatHide === "1";
+        this._toggleCategoryVisibility(cat, hide);
+      });
+    });
+    elList.querySelectorAll("[data-cfg-vis]").forEach((btn) => {
+      btn.addEventListener("click", () => this._toggleProductVisibility(btn.dataset.cfgVis));
+    });
     elList.querySelectorAll("[data-cfg-edit]").forEach((btn) => {
       btn.addEventListener("click", () => this._startEditingProduct(btn.dataset.cfgEdit));
     });
@@ -2523,6 +2750,27 @@ class CommandeStomiePanel extends HTMLElement {
       this._renderConfigProductList();
     });
 
+    this.shadowRoot.querySelectorAll("[data-cfg-vis-filter]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        this._cfgVisFilter = btn.dataset.cfgVisFilter || "all";
+        this.shadowRoot.querySelectorAll("[data-cfg-vis-filter]").forEach((b) => {
+          b.classList.toggle("active", b === btn);
+        });
+        this._renderConfigProductList();
+      });
+    });
+
+    this._el("btnShowAllProducts")?.addEventListener("click", async () => {
+      try {
+        const state = await this._api("POST", "products/visibility", { all: true, hidden: false });
+        this._applyState(state, true);
+        this._renderConfigProductList();
+        this._showToast("Tous les articles sont affichés ✓");
+      } catch {
+        this._showToast("Erreur lors de la mise à jour");
+      }
+    });
+
     this._el("btnCfgCancelEdit")?.addEventListener("click", () => this._resetConfigProdForm());
 
     // Add / Edit product
@@ -2564,6 +2812,10 @@ class CommandeStomiePanel extends HTMLElement {
       try {
         const state = await this._api("POST", "products/reset", {});
         this._cfgSearchQuery = "";
+        this._cfgVisFilter = "all";
+        this.shadowRoot.querySelectorAll("[data-cfg-vis-filter]").forEach((b) => {
+          b.classList.toggle("active", b.dataset.cfgVisFilter === "all");
+        });
         const searchEl = this._el("cfgSearchInput");
         if (searchEl) searchEl.value = "";
         this._resetConfigProdForm();

@@ -1,7 +1,7 @@
 """Constants for the Commande Stomie Home Assistant integration."""
 
 DOMAIN = "commande_stomie"
-VERSION = "1.0.0"
+VERSION = "1.1.0"
 
 DB_FILENAME = "commande_stomie.db"
 STATIC_URL_PATH = "/commande_stomie_static"

@@ -178,6 +178,52 @@ class StomaProductsResetView(HomeAssistantView):
         return self.json(state)
 
 
+class StomaProductsVisibilityView(HomeAssistantView):
+    """Hide or show products (single item, whole category, or all) without deleting them."""
+
+    url = f"/api/{DOMAIN}/products/visibility"
+    name = f"api:{DOMAIN}:products_visibility"
+    requires_auth = True
+
+    async def post(self, request: web.Request) -> web.Response:
+        hass: HomeAssistant = request.app["hass"]
+        db = _get_db(hass)
+        if db is None:
+            return self.json_message(
+                "Intégration non initialisée", HTTPStatus.SERVICE_UNAVAILABLE
+            )
+        try:
+            body = await request.json()
+        except ValueError:
+            return self.json_message("JSON invalide", HTTPStatus.BAD_REQUEST)
+        if not isinstance(body, dict):
+            return self.json_message("Objet JSON attendu", HTTPStatus.BAD_REQUEST)
+
+        hidden = bool(body.get("hidden", False))
+
+        if body.get("all"):
+            await hass.async_add_executor_job(db.set_all_hidden, hidden)
+        elif body.get("category"):
+            category = str(body.get("category")).strip()
+            await hass.async_add_executor_job(
+                db.set_category_hidden, category, hidden
+            )
+        elif body.get("productId"):
+            product_id = str(body.get("productId")).strip()
+            found = await hass.async_add_executor_job(
+                db.set_product_hidden, product_id, hidden
+            )
+            if not found:
+                return self.json_message("Produit introuvable", HTTPStatus.NOT_FOUND)
+        else:
+            return self.json_message(
+                "productId, category ou all requis", HTTPStatus.BAD_REQUEST
+            )
+
+        state = await hass.async_add_executor_job(db.get_state)
+        return self.json(state)
+
+
 class StomaProfileView(HomeAssistantView):
     """Save default patient/pharmacy/notes profile."""
 
@@ -404,8 +450,9 @@ def register_api_views(hass: HomeAssistant) -> None:
         StomaStateView(),
         StomaCartView(),
         StomaProductsView(),
-        StomaProductDeleteView(),
         StomaProductsResetView(),
+        StomaProductsVisibilityView(),
+        StomaProductDeleteView(),
         StomaProfileView(),
         StomaOrdersView(),
         StomaOrderDeleteView(),

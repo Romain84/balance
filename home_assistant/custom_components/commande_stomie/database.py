@@ -16,7 +16,7 @@ PROFILE_KEYS = ("patientName", "pharmacyName", "pharmacyEmail", "notes")
 MAX_HISTORY_ORDERS = 100
 
 
-def sanitize_product(raw: Any, fallback_idx: int = 0) -> dict[str, str] | None:
+def sanitize_product(raw: Any, fallback_idx: int = 0) -> dict[str, Any] | None:
     """Validate and normalize a catalog product dict."""
     if not isinstance(raw, dict):
         return None
@@ -30,6 +30,7 @@ def sanitize_product(raw: Any, fallback_idx: int = 0) -> dict[str, str] | None:
     detail = str(raw.get("detail") or "").strip() or "Boîte"
     ref = str(raw.get("ref") or "").strip() or "---"
     gtin = str(raw.get("gtin") or "").strip() or "---"
+    hidden = bool(raw.get("hidden", False))
     return {
         "id": prod_id,
         "category": category,
@@ -37,6 +38,7 @@ def sanitize_product(raw: Any, fallback_idx: int = 0) -> dict[str, str] | None:
         "detail": detail,
         "ref": ref,
         "gtin": gtin,
+        "hidden": hidden,
     }
 
 
@@ -93,7 +95,8 @@ class StomaDatabase:
                         detail TEXT NOT NULL,
                         ref TEXT NOT NULL,
                         gtin TEXT NOT NULL,
-                        sort_order INTEGER NOT NULL DEFAULT 0
+                        sort_order INTEGER NOT NULL DEFAULT 0,
+                        hidden INTEGER NOT NULL DEFAULT 0
                     )
                     """
                 )
@@ -139,6 +142,16 @@ class StomaDatabase:
                     """
                 )
 
+                # Migrate existing v1 databases safely to add `hidden` column
+                cols = {
+                    row["name"]
+                    for row in conn.execute("PRAGMA table_info(products)").fetchall()
+                }
+                if "hidden" not in cols:
+                    conn.execute(
+                        "ALTER TABLE products ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0"
+                    )
+
                 row = conn.execute(
                     "SELECT value FROM meta WHERE key = 'seeded'"
                 ).fetchone()
@@ -147,9 +160,9 @@ class StomaDatabase:
                     conn.execute(
                         "INSERT OR REPLACE INTO meta (key, value) VALUES ('seeded', '1')"
                     )
-                    conn.execute(
-                        "INSERT OR REPLACE INTO meta (key, value) VALUES ('schema_version', '1')"
-                    )
+                conn.execute(
+                    "INSERT OR REPLACE INTO meta (key, value) VALUES ('schema_version', '2')"
+                )
 
                 for key in PROFILE_KEYS:
                     conn.execute(
@@ -167,8 +180,8 @@ class StomaDatabase:
     def _seed_default_products_locked(self, conn: sqlite3.Connection) -> None:
         conn.executemany(
             """
-            INSERT OR REPLACE INTO products (id, category, name, detail, ref, gtin, sort_order)
-            VALUES (?, ?, ?, ?, ?, ?, ?)
+            INSERT OR REPLACE INTO products (id, category, name, detail, ref, gtin, sort_order, hidden)
+            VALUES (?, ?, ?, ?, ?, ?, ?, 0)
             """,
             [
                 (
@@ -184,10 +197,10 @@ class StomaDatabase:
             ],
         )
 
-    def _read_catalog_locked(self, conn: sqlite3.Connection) -> list[dict[str, str]]:
+    def _read_catalog_locked(self, conn: sqlite3.Connection) -> list[dict[str, Any]]:
         rows = conn.execute(
             """
-            SELECT id, category, name, detail, ref, gtin
+            SELECT id, category, name, detail, ref, gtin, hidden
             FROM products
             ORDER BY sort_order ASC, rowid ASC
             """
@@ -200,6 +213,7 @@ class StomaDatabase:
                 "detail": row["detail"],
                 "ref": row["ref"],
                 "gtin": row["gtin"],
+                "hidden": bool(row["hidden"]),
             }
             for row in rows
         ]
@@ -210,7 +224,7 @@ class StomaDatabase:
             SELECT c.product_id, c.quantity
             FROM cart c
             INNER JOIN products p ON p.id = c.product_id
-            WHERE c.quantity > 0
+            WHERE c.quantity > 0 AND p.hidden = 0
             """
         ).fetchall()
         return {row["product_id"]: int(row["quantity"]) for row in rows}
@@ -332,8 +346,8 @@ class StomaDatabase:
                     if exists is None:
                         conn.execute(
                             """
-                            INSERT INTO products (id, category, name, detail, ref, gtin, sort_order)
-                            VALUES (?, ?, ?, ?, ?, ?, ?)
+                            INSERT INTO products (id, category, name, detail, ref, gtin, sort_order, hidden)
+                            VALUES (?, ?, ?, ?, ?, ?, ?, 0)
                             """,
                             (
                                 clean["id"],
@@ -346,6 +360,12 @@ class StomaDatabase:
                             ),
                         )
                         next_sort += 1
+                    else:
+                        # Make sure reordered products become visible again
+                        conn.execute(
+                            "UPDATE products SET hidden = 0 WHERE id = ?",
+                            (clean["id"],),
+                        )
                     conn.execute(
                         """
                         INSERT INTO cart (product_id, quantity)
@@ -356,7 +376,7 @@ class StomaDatabase:
                     )
             return self.get_state()
 
-    def upsert_product(self, raw: dict[str, Any]) -> tuple[dict[str, str], bool]:
+    def upsert_product(self, raw: dict[str, Any]) -> tuple[dict[str, Any], bool]:
         """Insert a new product at the top or update an existing one. Returns (product, created)."""
         clean = sanitize_product(raw)
         if clean is None:
@@ -366,13 +386,18 @@ class StomaDatabase:
             conn = self._get_conn()
             with conn:
                 existing = conn.execute(
-                    "SELECT sort_order FROM products WHERE id = ?", (clean["id"],)
+                    "SELECT sort_order, hidden FROM products WHERE id = ?",
+                    (clean["id"],),
                 ).fetchone()
                 if existing is not None:
+                    if "hidden" in raw:
+                        hidden_val = 1 if bool(raw["hidden"]) else 0
+                    else:
+                        hidden_val = int(existing["hidden"])
                     conn.execute(
                         """
                         UPDATE products
-                        SET category = ?, name = ?, detail = ?, ref = ?, gtin = ?
+                        SET category = ?, name = ?, detail = ?, ref = ?, gtin = ?, hidden = ?
                         WHERE id = ?
                         """,
                         (
@@ -381,19 +406,24 @@ class StomaDatabase:
                             clean["detail"],
                             clean["ref"],
                             clean["gtin"],
+                            hidden_val,
                             clean["id"],
                         ),
                     )
+                    if hidden_val:
+                        conn.execute("DELETE FROM cart WHERE product_id = ?", (clean["id"],))
+                    clean["hidden"] = bool(hidden_val)
                     return clean, False
 
                 min_row = conn.execute(
                     "SELECT COALESCE(MIN(sort_order), 1) AS m FROM products"
                 ).fetchone()
                 new_sort = int(min_row["m"]) - 1
+                hidden_val = 1 if clean["hidden"] else 0
                 conn.execute(
                     """
-                    INSERT INTO products (id, category, name, detail, ref, gtin, sort_order)
-                    VALUES (?, ?, ?, ?, ?, ?, ?)
+                    INSERT INTO products (id, category, name, detail, ref, gtin, sort_order, hidden)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         clean["id"],
@@ -403,9 +433,54 @@ class StomaDatabase:
                         clean["ref"],
                         clean["gtin"],
                         new_sort,
+                        hidden_val,
                     ),
                 )
                 return clean, True
+
+    def set_product_hidden(self, product_id: str, hidden: bool) -> bool:
+        """Hide or show a single product without deleting it."""
+        hidden_int = 1 if hidden else 0
+        with self._lock:
+            conn = self._get_conn()
+            with conn:
+                cur = conn.execute(
+                    "UPDATE products SET hidden = ? WHERE id = ?",
+                    (hidden_int, product_id),
+                )
+                if cur.rowcount == 0:
+                    return False
+                if hidden_int:
+                    conn.execute("DELETE FROM cart WHERE product_id = ?", (product_id,))
+                return True
+
+    def set_category_hidden(self, category: str, hidden: bool) -> int:
+        """Hide or show all products in a given category."""
+        hidden_int = 1 if hidden else 0
+        with self._lock:
+            conn = self._get_conn()
+            with conn:
+                cur = conn.execute(
+                    "UPDATE products SET hidden = ? WHERE category = ?",
+                    (hidden_int, category),
+                )
+                if hidden_int:
+                    conn.execute(
+                        "DELETE FROM cart WHERE product_id IN (SELECT id FROM products WHERE category = ?)",
+                        (category,),
+                    )
+                return int(cur.rowcount)
+
+    def set_all_hidden(self, hidden: bool) -> int:
+        """Hide or show every product in the catalog."""
+        hidden_int = 1 if hidden else 0
+        with self._lock:
+            conn = self._get_conn()
+            with conn:
+                cur = conn.execute("UPDATE products SET hidden = ?", (hidden_int,))
+                if hidden_int:
+                    conn.execute("DELETE FROM cart")
+                return int(cur.rowcount)
 
     def delete_product(self, product_id: str) -> str | None:
         """Delete a product from catalog and cart. Returns deleted product name if found."""
@@ -482,7 +557,7 @@ class StomaDatabase:
                     SELECT p.id, p.ref, p.name, p.detail, p.gtin, p.category, c.quantity
                     FROM cart c
                     INNER JOIN products p ON p.id = c.product_id
-                    WHERE c.quantity > 0
+                    WHERE c.quantity > 0 AND p.hidden = 0
                     ORDER BY p.sort_order ASC, p.rowid ASC
                     """
                 ).fetchall()
@@ -636,8 +711,8 @@ class StomaDatabase:
                     conn.execute("DELETE FROM products")
                     conn.executemany(
                         """
-                        INSERT INTO products (id, category, name, detail, ref, gtin, sort_order)
-                        VALUES (?, ?, ?, ?, ?, ?, ?)
+                        INSERT INTO products (id, category, name, detail, ref, gtin, sort_order, hidden)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                         """,
                         [
                             (
@@ -648,12 +723,13 @@ class StomaDatabase:
                                 p["ref"],
                                 p["gtin"],
                                 idx + 1,
+                                1 if p.get("hidden") else 0,
                             )
                             for idx, p in enumerate(clean_catalog)
                         ],
                     )
                     conn.execute(
-                        "DELETE FROM cart WHERE product_id NOT IN (SELECT id FROM products)"
+                        "DELETE FROM cart WHERE product_id NOT IN (SELECT id FROM products WHERE hidden = 0)"
                     )
 
                 if imported_profile is not None:
