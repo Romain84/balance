@@ -17,7 +17,7 @@
  */
 package com.health.openscale.ui.navigation
 
-import androidx.activity.compose.BackHandler
+import android.text.format.DateUtils
 import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -28,21 +28,16 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.consumeWindowInsets
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Check
@@ -65,7 +60,6 @@ import androidx.compose.material3.NavigationRailDefaults
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Snackbar
-import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
@@ -74,11 +68,8 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.adaptive.currentWindowAdaptiveInfoV2
-import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -88,39 +79,39 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.window.core.layout.WindowSizeClass
-import com.health.openscale.BuildConfig
 import com.health.openscale.R
 import com.health.openscale.core.data.IconResource
 import com.health.openscale.core.data.User
 import com.health.openscale.ui.navigation.Routes.getIconForRoute
-import com.health.openscale.ui.shared.SharedViewModel
 import com.health.openscale.ui.screen.dialog.AssistedWeighingDialog
 import com.health.openscale.ui.screen.dialog.BluetoothUserInteractionDialog
-import com.health.openscale.ui.screen.settings.BluetoothViewModel
-import com.health.openscale.ui.screen.settings.SettingsViewModel
-import com.health.openscale.ui.theme.AppBrandBlue
-import com.health.openscale.core.stoma.StomaTrackingRepository
-import com.health.openscale.core.stoma.StomaNotificationManager
-import com.health.openscale.core.medication.MedicationRepository
+import com.health.openscale.ui.screen.dialog.HealthCheckinSheet
 import com.health.openscale.ui.screen.dialog.UniversalAddSheet
 import com.health.openscale.ui.screen.medication.AddMedicationIntakeDialog
+import com.health.openscale.ui.screen.settings.BluetoothViewModel
+import com.health.openscale.ui.screen.settings.SettingsViewModel
+import com.health.openscale.ui.shared.ClinicalTrackingViewModel
+import com.health.openscale.ui.shared.SharedViewModel
+import com.health.openscale.ui.theme.clinicalColors
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 import kotlin.time.Duration.Companion.milliseconds
 
@@ -146,12 +137,10 @@ fun AppNavigation(sharedViewModel: SharedViewModel) {
 
     // Initialize ViewModels that might be needed by screens within this navigation structure
     val settingsViewModel: SettingsViewModel = hiltViewModel()
-
     val bluetoothViewModel: BluetoothViewModel = hiltViewModel()
+    val clinicalTrackingViewModel: ClinicalTrackingViewModel = hiltViewModel()
+    val colors = clinicalColors()
 
-    val context = LocalContext.current
-    val stomaRepo = remember { StomaTrackingRepository(context) }
-    val medRepo = remember { MedicationRepository(context) }
     var showUniversalAddSheet by remember { mutableStateOf(false) }
     var showMedicationAddDialog by remember { mutableStateOf(false) }
 
@@ -178,11 +167,36 @@ fun AppNavigation(sharedViewModel: SharedViewModel) {
     )
 
     // Collect UI states from SharedViewModel
-    val topBarTitleFromVM by sharedViewModel.topBarTitle.collectAsState()
-    val topBarActions by sharedViewModel.topBarActions.collectAsState()
-    val isInContextualSelectionMode by sharedViewModel.isInContextualSelectionMode.collectAsState()
-    val allUsers by sharedViewModel.allUsers.collectAsState()
-    val selectedUser by sharedViewModel.selectedUser.collectAsState()
+    val topBarTitleFromVM by sharedViewModel.topBarTitle.collectAsStateWithLifecycle()
+    val topBarActions by sharedViewModel.topBarActions.collectAsStateWithLifecycle()
+    val isInContextualSelectionMode by sharedViewModel.isInContextualSelectionMode.collectAsStateWithLifecycle()
+    val allUsers by sharedViewModel.allUsers.collectAsStateWithLifecycle()
+    val selectedUser by sharedViewModel.selectedUser.collectAsStateWithLifecycle()
+    val checkinSheetData by sharedViewModel.healthCheckinSheetData.collectAsStateWithLifecycle()
+
+    val activeUserId = selectedUser?.id ?: 0
+    val userCheckins by remember(activeUserId) {
+        if (activeUserId != 0) sharedViewModel.getHealthCheckinsForUser(activeUserId)
+        else flowOf(emptyList())
+    }.collectAsStateWithLifecycle(initialValue = emptyList())
+
+    val todayCheckin = remember(userCheckins) {
+        userCheckins.firstOrNull { DateUtils.isToday(it.timestamp) }
+    }
+
+    val sheetUserId = checkinSheetData?.userId ?: activeUserId
+    val isStomaEnabled by remember(sheetUserId) {
+        if (sheetUserId != 0) sharedViewModel.isStomaTrackingEnabled(sheetUserId)
+        else flowOf(true)
+    }.collectAsStateWithLifecycle(initialValue = true)
+    val isEndoEnabled by remember(sheetUserId) {
+        if (sheetUserId != 0) sharedViewModel.isEndoTrackingEnabled(sheetUserId)
+        else flowOf(true)
+    }.collectAsStateWithLifecycle(initialValue = true)
+    val isGlutenEnabled by remember(sheetUserId) {
+        if (sheetUserId != 0) sharedViewModel.isGlutenTrackingEnabled(sheetUserId)
+        else flowOf(true)
+    }.collectAsStateWithLifecycle(initialValue = true)
 
     // Resolve the title for the TopAppBar.
     // The title can be provided as a direct String or as a @StringRes Int.
@@ -413,8 +427,8 @@ fun AppNavigation(sharedViewModel: SharedViewModel) {
                     if (!isInContextualSelectionMode && currentRoute in bottomBarRoutes) {
                         FloatingActionButton(
                             onClick = { showUniversalAddSheet = true },
-                            containerColor = Color(0xFF00365B),
-                            contentColor = Color.White,
+                            containerColor = if (colors.isDark) MaterialTheme.colorScheme.primary else colors.brandNavy,
+                            contentColor = if (colors.isDark) MaterialTheme.colorScheme.onPrimary else Color.White,
                             shape = RoundedCornerShape(16.dp)
                         ) {
                             Icon(
@@ -438,41 +452,47 @@ fun AppNavigation(sharedViewModel: SharedViewModel) {
     // Modal Sheet: Universal Action (+)
     if (showUniversalAddSheet) {
         UniversalAddSheet(
+            hasTodayCheckin = todayCheckin != null,
             onDismiss = { showUniversalAddSheet = false },
-            onLogPouchChange = {
-                stomaRepo.logPouchChange()
-                if (stomaRepo.isNotificationEnabled()) {
-                    StomaNotificationManager.showOrUpdateNotification(context, stomaRepo.getTodaySummary())
+            onOpenHealthCheckin = {
+                if (activeUserId != 0) {
+                    sharedViewModel.openHealthCheckinSheet(
+                        userId = activeUserId,
+                        measurementId = null,
+                        existingCheckin = todayCheckin
+                    )
+                } else {
+                    scope.launch {
+                        snackbarHostState.showSnackbar("Veuillez sélectionner un profil d'abord")
+                    }
                 }
-                scope.launch {
-                    snackbarHostState.showSnackbar("Changement de poche enregistré ✓")
+            },
+            onLogPouchChange = {
+                clinicalTrackingViewModel.logPouchChange {
+                    scope.launch {
+                        snackbarHostState.showSnackbar("Changement de poche enregistré ✓")
+                    }
                 }
             },
             onLogSupportChange = {
-                stomaRepo.logSupportChange()
-                if (stomaRepo.isNotificationEnabled()) {
-                    StomaNotificationManager.showOrUpdateNotification(context, stomaRepo.getTodaySummary())
-                }
-                scope.launch {
-                    snackbarHostState.showSnackbar("Changement complet du support enregistré ✓")
+                clinicalTrackingViewModel.logSupportChange {
+                    scope.launch {
+                        snackbarHostState.showSnackbar("Changement complet du support enregistré ✓")
+                    }
                 }
             },
             onAddWater250 = {
-                stomaRepo.addWater(250)
-                if (stomaRepo.isNotificationEnabled()) {
-                    StomaNotificationManager.showOrUpdateNotification(context, stomaRepo.getTodaySummary())
-                }
-                scope.launch {
-                    snackbarHostState.showSnackbar("+ 250 ml d'eau enregistré 💧")
+                clinicalTrackingViewModel.addWater(250) {
+                    scope.launch {
+                        snackbarHostState.showSnackbar("+ 250 ml d'eau enregistré 💧")
+                    }
                 }
             },
             onAddWater500 = {
-                stomaRepo.addWater(500)
-                if (stomaRepo.isNotificationEnabled()) {
-                    StomaNotificationManager.showOrUpdateNotification(context, stomaRepo.getTodaySummary())
-                }
-                scope.launch {
-                    snackbarHostState.showSnackbar("+ 500 ml d'eau enregistré 🥤")
+                clinicalTrackingViewModel.addWater(500) {
+                    scope.launch {
+                        snackbarHostState.showSnackbar("+ 500 ml d'eau enregistré 🥤")
+                    }
                 }
             },
             onOpenMedicationDialog = {
@@ -500,19 +520,35 @@ fun AppNavigation(sharedViewModel: SharedViewModel) {
         AddMedicationIntakeDialog(
             onDismiss = { showMedicationAddDialog = false },
             onConfirm = { name, dosage, category, pain, postPain, notes ->
-                medRepo.logIntake(
+                clinicalTrackingViewModel.logMedicationIntake(
                     name = name,
                     dosage = dosage,
                     category = category,
                     initialPainScore = pain,
                     postPainScore = postPain,
                     notes = notes
-                )
-                scope.launch {
-                    snackbarHostState.showSnackbar("Prise de $name enregistrée 💊")
+                ) {
+                    scope.launch {
+                        snackbarHostState.showSnackbar("Prise de $name enregistrée 💊")
+                    }
                 }
                 showMedicationAddDialog = false
             }
+        )
+    }
+
+    // Global host: Health Check-in Sheet
+    val activeCheckinData = checkinSheetData
+    if (activeCheckinData != null) {
+        HealthCheckinSheet(
+            userId = activeCheckinData.userId,
+            measurementId = activeCheckinData.measurementId,
+            existingCheckin = activeCheckinData.existingCheckin,
+            isStomaEnabled = isStomaEnabled,
+            isEndoEnabled = isEndoEnabled,
+            isGlutenEnabled = isGlutenEnabled,
+            onDismiss = { sharedViewModel.dismissHealthCheckinSheet() },
+            onSave = { checkin -> sharedViewModel.saveHealthCheckin(checkin) }
         )
     }
 }

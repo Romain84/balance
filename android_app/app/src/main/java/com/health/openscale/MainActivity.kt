@@ -33,14 +33,18 @@ import androidx.compose.runtime.getValue
 import androidx.core.content.ContextCompat
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.lifecycleScope
+import com.health.openscale.core.di.clinicalEntryPoint
 import com.health.openscale.core.facade.SettingsFacade
 import com.health.openscale.core.stoma.StomaNotificationManager
-import com.health.openscale.core.stoma.StomaTrackingRepository
 import com.health.openscale.core.utils.LogManager
 import com.health.openscale.ui.navigation.AppNavigation
 import com.health.openscale.ui.shared.SharedViewModel
 import com.health.openscale.ui.theme.OpenScaleTheme
 import dagger.hilt.android.AndroidEntryPoint
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import javax.inject.Inject
 
 
@@ -63,9 +67,23 @@ class MainActivity : ComponentActivity() {
         ActivityResultContracts.RequestPermission()
     ) { isGranted ->
         if (isGranted) {
-            val stomaRepo = StomaTrackingRepository(this)
-            if (stomaRepo.isNotificationEnabled()) {
-                StomaNotificationManager.showOrUpdateNotification(this, stomaRepo.getTodaySummary())
+            refreshLockscreenNotificationAsync()
+        }
+    }
+
+    private fun refreshLockscreenNotificationAsync() {
+        val appContext = applicationContext
+        lifecycleScope.launch(Dispatchers.IO) {
+            try {
+                val stomaRepo = appContext.clinicalEntryPoint().stomaTrackingRepository()
+                if (stomaRepo.isNotificationEnabled()) {
+                    val summary = stomaRepo.getTodaySummary()
+                    withContext(Dispatchers.Main) {
+                        StomaNotificationManager.showOrUpdateNotification(appContext, summary)
+                    }
+                }
+            } catch (e: Exception) {
+                LogManager.e(TAG, "Failed to refresh lockscreen notification", e)
             }
         }
     }
@@ -80,10 +98,7 @@ class MainActivity : ComponentActivity() {
             }
         }
 
-        val stomaRepo = StomaTrackingRepository(this)
-        if (stomaRepo.isNotificationEnabled()) {
-            StomaNotificationManager.showOrUpdateNotification(this, stomaRepo.getTodaySummary())
-        }
+        refreshLockscreenNotificationAsync()
 
         setContent {
             // The main UI of the app.

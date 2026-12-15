@@ -23,8 +23,12 @@ import javax.inject.Singleton
 
 @Singleton
 class MedicationRepository @Inject constructor(
-    @ApplicationContext private val context: Context
+    @param:ApplicationContext private val context: Context
 ) {
+    companion object {
+        private val FILE_LOCK = Any()
+    }
+
     private val file: File
         get() = File(context.filesDir, "medications_intake.json")
 
@@ -36,11 +40,11 @@ class MedicationRepository @Inject constructor(
     }
 
     @Synchronized
-    fun loadIntakes(): List<MedicationIntake> {
+    fun loadIntakes(): List<MedicationIntake> = synchronized(FILE_LOCK) {
         val list = mutableListOf<MedicationIntake>()
         try {
             if (file.exists()) {
-                val jsonStr = file.readText()
+                val jsonStr = file.readText(Charsets.UTF_8)
                 val jsonArray = JSONArray(jsonStr)
                 for (i in 0 until jsonArray.length()) {
                     val obj = jsonArray.getJSONObject(i)
@@ -65,39 +69,44 @@ class MedicationRepository @Inject constructor(
         }
         val sorted = list.sortedByDescending { it.timestamp }
         _intakes.value = sorted
-        return sorted
+        return@synchronized sorted
     }
 
     @Synchronized
     private fun saveIntakes(list: List<MedicationIntake>) {
-        try {
-            val jsonArray = JSONArray()
-            for (item in list) {
-                val obj = JSONObject().apply {
-                    put("id", item.id)
-                    put("timestamp", item.timestamp)
-                    put("name", item.name)
-                    put("dosage", item.dosage)
-                    put("category", item.category)
-                    if (item.initialPainScore != null) put("initialPainScore", item.initialPainScore)
-                    if (item.postPainScore != null) put("postPainScore", item.postPainScore)
-                    if (item.evaluationTimestamp != null) put("evaluationTimestamp", item.evaluationTimestamp)
-                    if (item.reliefPercent != null) put("reliefPercent", item.reliefPercent)
-                    if (item.notes != null) put("notes", item.notes)
+        synchronized(FILE_LOCK) {
+            val sorted = list.sortedByDescending { it.timestamp }
+            try {
+                val jsonArray = JSONArray()
+                for (item in sorted) {
+                    val obj = JSONObject().apply {
+                        put("id", item.id)
+                        put("timestamp", item.timestamp)
+                        put("name", item.name)
+                        put("dosage", item.dosage)
+                        put("category", item.category)
+                        if (item.initialPainScore != null) put("initialPainScore", item.initialPainScore)
+                        if (item.postPainScore != null) put("postPainScore", item.postPainScore)
+                        if (item.evaluationTimestamp != null) put("evaluationTimestamp", item.evaluationTimestamp)
+                        if (item.reliefPercent != null) put("reliefPercent", item.reliefPercent)
+                        if (item.notes != null) put("notes", item.notes)
+                    }
+                    jsonArray.put(obj)
                 }
-                jsonArray.put(obj)
+                val tmp = File(context.filesDir, "medications_intake.json.tmp")
+                tmp.writeText(jsonArray.toString(2), Charsets.UTF_8)
+                if (!tmp.renameTo(file)) {
+                    tmp.copyTo(file, overwrite = true)
+                    tmp.delete()
+                }
+            } catch (e: Exception) {
+                e.printStackTrace()
             }
-            val tmp = File(context.filesDir, "medications_intake.json.tmp")
-            tmp.writeText(jsonArray.toString(2))
-            if (tmp.exists()) {
-                tmp.renameTo(file)
-            }
-        } catch (e: Exception) {
-            e.printStackTrace()
+            _intakes.value = sorted
         }
-        _intakes.value = list.sortedByDescending { it.timestamp }
     }
 
+    @Synchronized
     fun logIntake(
         name: String,
         dosage: String = "",
@@ -105,7 +114,7 @@ class MedicationRepository @Inject constructor(
         initialPainScore: Int? = null,
         postPainScore: Int? = null,
         notes: String? = null
-    ): MedicationIntake {
+    ): MedicationIntake = synchronized(FILE_LOCK) {
         val relief = if (initialPainScore != null && initialPainScore > 0 && postPainScore != null) {
             val delta = (initialPainScore - postPainScore).coerceAtLeast(0)
             ((delta.toDouble() / initialPainScore) * 100).toInt().coerceIn(0, 100)
@@ -124,38 +133,44 @@ class MedicationRepository @Inject constructor(
         val current = _intakes.value.toMutableList()
         current.add(0, intake)
         saveIntakes(current)
-        return intake
+        return@synchronized intake
     }
 
+    @Synchronized
     fun evaluateIntake(id: String, postPainScore: Int, notes: String? = null) {
-        val current = _intakes.value.toMutableList()
-        val index = current.indexOfFirst { it.id == id }
-        if (index >= 0) {
-            val old = current[index]
-            val initial = old.initialPainScore
-            val relief = if (initial != null && initial > 0) {
-                val delta = (initial - postPainScore).coerceAtLeast(0)
-                ((delta.toDouble() / initial) * 100).toInt().coerceIn(0, 100)
-            } else if (postPainScore == 0) {
-                100
-            } else {
-                null
-            }
+        synchronized(FILE_LOCK) {
+            val current = _intakes.value.toMutableList()
+            val index = current.indexOfFirst { it.id == id }
+            if (index >= 0) {
+                val old = current[index]
+                val initial = old.initialPainScore
+                val relief = if (initial != null && initial > 0) {
+                    val delta = (initial - postPainScore).coerceAtLeast(0)
+                    ((delta.toDouble() / initial) * 100).toInt().coerceIn(0, 100)
+                } else if (postPainScore == 0) {
+                    100
+                } else {
+                    null
+                }
 
-            val updated = old.copy(
-                postPainScore = postPainScore,
-                evaluationTimestamp = System.currentTimeMillis(),
-                reliefPercent = relief,
-                notes = notes ?: old.notes
-            )
-            current[index] = updated
-            saveIntakes(current)
+                val updated = old.copy(
+                    postPainScore = postPainScore,
+                    evaluationTimestamp = System.currentTimeMillis(),
+                    reliefPercent = relief,
+                    notes = notes ?: old.notes
+                )
+                current[index] = updated
+                saveIntakes(current)
+            }
         }
     }
 
+    @Synchronized
     fun deleteIntake(id: String) {
-        val current = _intakes.value.filterNot { it.id == id }
-        saveIntakes(current)
+        synchronized(FILE_LOCK) {
+            val current = _intakes.value.filterNot { it.id == id }
+            saveIntakes(current)
+        }
     }
 
     fun getPendingEvaluations(): List<MedicationIntake> {
@@ -166,11 +181,17 @@ class MedicationRepository @Inject constructor(
         }
     }
 
-    fun computeStats(sinceTimestamp: Long? = null): List<MedicationStats> {
+    fun computeStats(sinceTimestamp: Long? = null): List<MedicationStats> =
+        computeStats(_intakes.value, sinceTimestamp)
+
+    fun computeStats(
+        intakesList: List<MedicationIntake>,
+        sinceTimestamp: Long? = null
+    ): List<MedicationStats> {
         val filtered = if (sinceTimestamp != null) {
-            _intakes.value.filter { it.timestamp >= sinceTimestamp }
+            intakesList.filter { it.timestamp >= sinceTimestamp }
         } else {
-            _intakes.value
+            intakesList
         }
 
         val grouped = filtered.groupBy { it.name.trim().lowercase() }

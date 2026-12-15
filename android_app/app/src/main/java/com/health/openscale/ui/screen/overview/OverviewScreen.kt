@@ -17,8 +17,11 @@
  */
 package com.health.openscale.ui.screen.overview
 
+import android.text.format.DateUtils
 import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -65,19 +68,13 @@ import androidx.compose.material.icons.outlined.Link
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.filled.ShoppingCart
-import androidx.compose.material.icons.filled.Medication
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Watch
-import androidx.compose.material.icons.filled.WaterDrop
-import com.health.openscale.ui.screen.dialog.HealthCheckinSheet
 import com.health.openscale.ui.screen.dialog.MedicalReportDialog
-import com.health.openscale.core.stoma.StomaNotificationManager
-import com.health.openscale.core.stoma.StomaTrackingRepository
+import com.health.openscale.core.stoma.StomaEvent
 import com.health.openscale.core.stoma.StomaEventType
 import com.health.openscale.core.stoma.DailyStomaSummary
-import com.health.openscale.core.healthconnect.ClinicalHealthConnectReader
 import com.health.openscale.core.healthconnect.NightBiomarkersSummary
-import com.health.openscale.core.medication.MedicationRepository
 import com.health.openscale.core.medication.MedicationIntake
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -87,7 +84,6 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -107,8 +103,8 @@ import androidx.compose.material3.surfaceColorAtElevation
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -131,6 +127,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -140,6 +137,8 @@ import androidx.window.core.layout.WindowSizeClass
 import com.health.openscale.R
 import com.health.openscale.core.data.AggregationLevel
 import com.health.openscale.core.data.EvaluationState
+import com.health.openscale.core.data.HealthCheckin
+import com.health.openscale.core.data.HealthConnectSyncState
 import com.health.openscale.core.data.InputFieldType
 import com.health.openscale.core.data.MeasurementType
 import com.health.openscale.core.data.Trend
@@ -148,7 +147,6 @@ import com.health.openscale.core.data.UserGoals
 import com.health.openscale.core.facade.SettingsPreferenceKeys
 import com.health.openscale.core.model.AggregatedMeasurement
 import com.health.openscale.core.model.MeasurementWithValues
-import com.health.openscale.core.data.HealthConnectSyncState
 import com.health.openscale.core.model.UserEvaluationContext
 import com.health.openscale.core.model.ValueWithDifference
 import com.health.openscale.core.usecase.GoalProgress
@@ -164,18 +162,18 @@ import com.health.openscale.ui.screen.components.MeasurementChart
 import com.health.openscale.ui.screen.components.MeasurementChartTypeFilterRow
 import com.health.openscale.ui.screen.components.UserGoalChip
 import com.health.openscale.ui.screen.components.provideFilterTopBarAction
-import com.health.openscale.ui.screen.components.rememberAddMeasurementActionButton
 import com.health.openscale.ui.screen.components.rememberBluetoothActionButton
 import com.health.openscale.ui.screen.components.rememberResolvedAggregationLevel
 import com.health.openscale.ui.screen.dialog.DeleteConfirmationDialog
 import com.health.openscale.ui.screen.dialog.UserGoalDialog
 import com.health.openscale.ui.screen.settings.BluetoothViewModel
+import com.health.openscale.ui.shared.ClinicalTrackingViewModel
 import com.health.openscale.ui.shared.SharedViewModel
 import com.health.openscale.ui.shared.TopBarAction
-import kotlinx.coroutines.Dispatchers
+import com.health.openscale.ui.theme.clinicalColors
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import kotlin.time.Duration.Companion.milliseconds
 import java.text.DateFormat
 import java.text.SimpleDateFormat
@@ -208,12 +206,13 @@ fun OverviewScreen(
     // period only — no chart, no aggregation toggle, no goals section.
     drillDownStartMillis: Long? = null,
     drillDownEndMillis: Long? = null,
+    clinicalTrackingViewModel: ClinicalTrackingViewModel = hiltViewModel(),
 ) {
     val isDrillDown = drillDownStartMillis != null && drillDownEndMillis != null
     val useSideBySide = currentWindowAdaptiveInfoV2().windowSizeClass
         .isWidthAtLeastBreakpoint(WindowSizeClass.WIDTH_DP_EXPANDED_LOWER_BOUND)
 
-    val selectedUserId by sharedViewModel.selectedUserId.collectAsState()
+    val selectedUserId by sharedViewModel.selectedUserId.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val resources = LocalResources.current
     val listState  = rememberLazyListState()
@@ -223,7 +222,7 @@ fun OverviewScreen(
     // ── Splitter ──────────────────────────────────────────────────────────────
     val splitterWeight by remember(SettingsPreferenceKeys.OVERVIEW_SCREEN_CONTEXT, sharedViewModel) {
         sharedViewModel.observeSplitterWeight(SettingsPreferenceKeys.OVERVIEW_SCREEN_CONTEXT, 0.3f)
-    }.collectAsState(initial = 0.3f)
+    }.collectAsStateWithLifecycle(initialValue = 0.3f)
     var localSplitterWeight by remember { mutableStateOf(splitterWeight) }
     // Last non-collapsed weight, restored when the user taps the handle to show the chart again.
     var lastExpandedWeight by remember { mutableStateOf(splitterWeight.takeIf { it > 0f } ?: 0.3f) }
@@ -242,69 +241,47 @@ fun OverviewScreen(
     // built from, so label and drill-down range always agree.
     val weekFields   = remember { LocaleUtils.systemWeekFields() }
 
-    val stomaRepo = remember { StomaTrackingRepository(context) }
-    val stomaSummary by stomaRepo.todaySummary.collectAsState()
-    var isLockscreenNotifEnabled by remember { mutableStateOf(stomaRepo.isNotificationEnabled()) }
+    val stomaSummary by clinicalTrackingViewModel.todayStomaSummary.collectAsStateWithLifecycle()
+    val allStomaEvents by clinicalTrackingViewModel.stomaEvents.collectAsStateWithLifecycle()
+    val isLockscreenNotifEnabled by clinicalTrackingViewModel.isLockscreenNotifEnabled.collectAsStateWithLifecycle()
 
     var selectedSection by rememberSaveable { mutableStateOf(OverviewSection.SYNTHESIS) }
-    val medRepo = remember { MedicationRepository(context) }
-    var medicationIntakes by remember { mutableStateOf(medRepo.loadIntakes()) }
+    val medicationIntakes by clinicalTrackingViewModel.medicationIntakes.collectAsStateWithLifecycle()
+    val watchBiomarkers by clinicalTrackingViewModel.nightBiomarkers.collectAsStateWithLifecycle()
+    val isRefreshingWatch by clinicalTrackingViewModel.isRefreshingWatch.collectAsStateWithLifecycle()
 
-    val clinicalReader = remember { ClinicalHealthConnectReader(context) }
-    var watchBiomarkers by remember { mutableStateOf<NightBiomarkersSummary?>(null) }
-    var isRefreshingWatch by remember { mutableStateOf(false) }
-
-    val refreshWatchBiomarkers: () -> Unit = {
-        scope.launch {
-            isRefreshingWatch = true
-            withContext(Dispatchers.IO) {
-                val b = clinicalReader.readLastNightBiomarkers()
-                stomaRepo.syncWithHealthConnect()
-                withContext(Dispatchers.Main) {
-                    watchBiomarkers = b
-                    isRefreshingWatch = false
-                }
-            }
-        }
+    val refreshWatchBiomarkers: () -> Unit = remember(clinicalTrackingViewModel) {
+        { clinicalTrackingViewModel.refreshWatchBiomarkers(force = true) }
     }
 
     LaunchedEffect(Unit) {
-        refreshWatchBiomarkers()
+        clinicalTrackingViewModel.refreshWatchBiomarkers()
     }
 
-    val onAddWater: (Int) -> Unit = remember(stomaRepo, isLockscreenNotifEnabled) {
+    val onAddWater: (Int) -> Unit = remember(clinicalTrackingViewModel, context) {
         { amount ->
-            stomaRepo.addWater(amount)
-            if (isLockscreenNotifEnabled) {
-                StomaNotificationManager.showOrUpdateNotification(context, stomaRepo.getTodaySummary())
+            clinicalTrackingViewModel.addWater(amount) {
+                Toast.makeText(context, "+ $amount ml d'eau enregistré 💧", Toast.LENGTH_SHORT).show()
             }
         }
     }
-    val onLogPouch: () -> Unit = remember(stomaRepo, isLockscreenNotifEnabled) {
+    val onLogPouch: () -> Unit = remember(clinicalTrackingViewModel, context) {
         {
-            stomaRepo.logPouchChange()
-            if (isLockscreenNotifEnabled) {
-                StomaNotificationManager.showOrUpdateNotification(context, stomaRepo.getTodaySummary())
+            clinicalTrackingViewModel.logPouchChange {
+                Toast.makeText(context, "Changement de poche enregistré ✓", Toast.LENGTH_SHORT).show()
             }
         }
     }
-    val onLogSupport: () -> Unit = remember(stomaRepo, isLockscreenNotifEnabled) {
+    val onLogSupport: () -> Unit = remember(clinicalTrackingViewModel, context) {
         {
-            stomaRepo.logSupportChange()
-            if (isLockscreenNotifEnabled) {
-                StomaNotificationManager.showOrUpdateNotification(context, stomaRepo.getTodaySummary())
+            clinicalTrackingViewModel.logSupportChange {
+                Toast.makeText(context, "Changement complet du support enregistré ✓", Toast.LENGTH_SHORT).show()
             }
         }
     }
-    val onToggleLockscreenNotif: (Boolean) -> Unit = remember(stomaRepo) {
+    val onToggleLockscreenNotif: (Boolean) -> Unit = remember(clinicalTrackingViewModel) {
         { enabled ->
-            isLockscreenNotifEnabled = enabled
-            stomaRepo.setNotificationEnabled(enabled)
-            if (enabled) {
-                StomaNotificationManager.showOrUpdateNotification(context, stomaRepo.getTodaySummary())
-            } else {
-                StomaNotificationManager.cancelNotification(context)
-            }
+            clinicalTrackingViewModel.setLockscreenNotificationEnabled(enabled)
         }
     }
 
@@ -329,63 +306,44 @@ fun OverviewScreen(
 
     // ── Top-bar actions ───────────────────────────────────────────────────────
     val bluetoothAction      = rememberBluetoothActionButton(bluetoothViewModel, sharedViewModel, navController)
-    val addMeasurementAction = rememberAddMeasurementActionButton(sharedViewModel, navController)
     val timeFilterAction     = if (isDrillDown) null else provideFilterTopBarAction(
         sharedViewModel   = sharedViewModel,
         screenContextName = SettingsPreferenceKeys.OVERVIEW_SCREEN_CONTEXT,
     )
 
     // ── Goals + UI helpers ────────────────────────────────────────────────────
-    val allMeasurementTypes  by sharedViewModel.measurementTypes.collectAsState()
-    val goalDialogContextData by sharedViewModel.userGoalDialogContext.collectAsState()
-    val userGoals by if (selectedUserId != null && selectedUserId != 0) {
-        sharedViewModel.getAllGoalsForUser(selectedUserId!!).collectAsState(initial = emptyList())
-    } else {
-        remember { mutableStateOf(emptyList<UserGoals>()) }
-    }
+    val allMeasurementTypes  by sharedViewModel.measurementTypes.collectAsStateWithLifecycle()
+    val goalDialogContextData by sharedViewModel.userGoalDialogContext.collectAsStateWithLifecycle()
+    val userGoals by remember(selectedUserId) {
+        if (selectedUserId != null && selectedUserId != 0) {
+            sharedViewModel.getAllGoalsForUser(selectedUserId!!)
+        } else {
+            flowOf(emptyList())
+        }
+    }.collectAsStateWithLifecycle(initialValue = emptyList())
     val goalProgressState by sharedViewModel.goalProgressFlow.collectAsStateWithLifecycle()
     val progressByTypeId: Map<Int, GoalProgress> = remember(goalProgressState) {
         (goalProgressState as? SharedViewModel.UiState.Success)?.data
             ?.associateBy { it.type.id } ?: emptyMap()
     }
-    val isGoalsSectionExpanded by sharedViewModel.myGoalsExpandedOverview.collectAsState(initial = true)
-    val userEvalContext        by sharedViewModel.userEvaluationContext.collectAsState()
-    val currentSelectedUser   by sharedViewModel.selectedUser.collectAsState()
+    val isGoalsSectionExpanded by sharedViewModel.myGoalsExpandedOverview.collectAsStateWithLifecycle(initialValue = true)
+    val userEvalContext        by sharedViewModel.userEvaluationContext.collectAsStateWithLifecycle()
+    val currentSelectedUser   by sharedViewModel.selectedUser.collectAsStateWithLifecycle()
 
     val activeUser = currentSelectedUser
     val activeUserId = activeUser?.id ?: 0
 
-    val isHealthAssistantEnabled by if (activeUserId != 0) {
-        sharedViewModel.isHealthAssistantEnabled(activeUserId).collectAsState(initial = false)
-    } else {
-        remember { mutableStateOf(false) }
-    }
+    val userCheckins by remember(activeUserId) {
+        if (activeUserId != 0) sharedViewModel.getHealthCheckinsForUser(activeUserId)
+        else flowOf(emptyList())
+    }.collectAsStateWithLifecycle(initialValue = emptyList())
 
-    val isStomaEnabled by if (activeUserId != 0) {
-        sharedViewModel.isStomaTrackingEnabled(activeUserId).collectAsState(initial = true)
-    } else {
-        remember { mutableStateOf(true) }
+    val todayCheckin = remember(userCheckins) {
+        userCheckins.firstOrNull { DateUtils.isToday(it.timestamp) }
     }
-
-    val isEndoEnabled by if (activeUserId != 0) {
-        sharedViewModel.isEndoTrackingEnabled(activeUserId).collectAsState(initial = true)
-    } else {
-        remember { mutableStateOf(true) }
+    val lastPastCheckin = remember(userCheckins) {
+        userCheckins.firstOrNull { !DateUtils.isToday(it.timestamp) }
     }
-
-    val isGlutenEnabled by if (activeUserId != 0) {
-        sharedViewModel.isGlutenTrackingEnabled(activeUserId).collectAsState(initial = true)
-    } else {
-        remember { mutableStateOf(true) }
-    }
-
-    val userCheckins by if (activeUserId != 0 && isHealthAssistantEnabled) {
-        sharedViewModel.getHealthCheckinsForUser(activeUserId).collectAsState(initial = emptyList())
-    } else {
-        remember { mutableStateOf(emptyList<com.health.openscale.core.data.HealthCheckin>()) }
-    }
-
-    val latestCheckin = userCheckins.firstOrNull()
 
     var currentSelectedMeasurementId  by rememberSaveable { mutableStateOf<Int?>(null) }
     var currentSelectedAggregatedTs   by rememberSaveable { mutableStateOf<Long?>(null) }
@@ -507,9 +465,9 @@ fun OverviewScreen(
                         // Scroll to top when the newest item changes and prompt check-in
                         val topId = aggregatedItems.firstOrNull()
                             ?.enriched?.measurementWithValues?.measurement?.id
-                        var lastSeenTopMeasurementId by rememberSaveable { mutableStateOf<Int?>(null) }
+                        var lastSeenTopMeasurementId by rememberSaveable(activeUserId) { mutableStateOf<Int?>(null) }
 
-                        LaunchedEffect(topId, aggregatedItems.size) {
+                        LaunchedEffect(activeUserId, topId, aggregatedItems.size) {
                             if (topId != null && !listState.isScrollInProgress) {
                                 delay(60.milliseconds)
                                 listState.smartScrollTo(0)
@@ -838,7 +796,8 @@ fun OverviewScreen(
                                 OverviewSection.SYNTHESIS -> {
                                     SynthesisSection(
                                         user = activeUser,
-                                        latestCheckin = latestCheckin,
+                                        todayCheckin = todayCheckin,
+                                        lastPastCheckin = lastPastCheckin,
                                         stomaSummary = stomaSummary,
                                         medicationIntakes = medicationIntakes,
                                         latestMeasurement = aggregatedItems.firstOrNull(),
@@ -851,7 +810,7 @@ fun OverviewScreen(
                                             sharedViewModel.openHealthCheckinSheet(
                                                 userId = activeUserId,
                                                 measurementId = null,
-                                                existingCheckin = latestCheckin
+                                                existingCheckin = todayCheckin
                                             )
                                         },
                                         onReportClick = { sharedViewModel.openMedicalReportDialog() },
@@ -863,23 +822,44 @@ fun OverviewScreen(
 
                                 OverviewSection.HYDRATION -> {
                                     HydrationSection(
-                                        stomaRepo = stomaRepo,
+                                        allStomaEvents = allStomaEvents,
                                         summary = stomaSummary,
                                         isNotificationEnabled = isLockscreenNotifEnabled,
                                         onAddWater = onAddWater,
                                         onLogPouch = onLogPouch,
                                         onLogSupport = onLogSupport,
                                         onToggleNotification = onToggleLockscreenNotif,
+                                        onUndoLastEvent = {
+                                            clinicalTrackingViewModel.undoLastStomaEvent { undone ->
+                                                if (undone) {
+                                                    Toast.makeText(context, "Dernière action annulée", Toast.LENGTH_SHORT).show()
+                                                }
+                                            }
+                                        },
                                         modifier = Modifier.weight(1f)
                                     )
                                 }
 
                                 OverviewSection.MEDICATION -> {
                                     MedicationTrackingSection(
-                                        context = context,
-                                        medRepo = medRepo,
                                         intakes = medicationIntakes,
-                                        onIntakesUpdated = { medicationIntakes = medRepo.loadIntakes() },
+                                        onLogIntake = { name, dosage, category, pain, noteText, onDone ->
+                                            clinicalTrackingViewModel.logMedicationIntake(
+                                                name = name,
+                                                dosage = dosage,
+                                                category = category,
+                                                initialPainScore = pain,
+                                                notes = noteText,
+                                                onDone = onDone
+                                            )
+                                        },
+                                        onEvaluateIntake = { id, postScore, onDone ->
+                                            clinicalTrackingViewModel.evaluateMedicationIntake(
+                                                id = id,
+                                                postPainScore = postScore,
+                                                onDone = onDone
+                                            )
+                                        },
                                         onNavigateToFullLog = { navController.navigate(Routes.MEDICATION_LOG) },
                                         modifier = Modifier.weight(1f)
                                     )
@@ -955,29 +935,6 @@ fun OverviewScreen(
                                                     measurementList(Modifier.weight(1f - localSplitterWeight))
                                                 }
                                             }
-
-                                            FloatingActionButton(
-                                                onClick = {
-                                                    if (selectedUserId != null && selectedUserId != 0) {
-                                                        navController.navigate(
-                                                            Routes.measurementDetail(
-                                                                measurementId = null,
-                                                                userId = selectedUserId!!
-                                                            )
-                                                        )
-                                                    }
-                                                },
-                                                modifier = Modifier
-                                                    .align(Alignment.BottomEnd)
-                                                    .padding(16.dp),
-                                                containerColor = MaterialTheme.colorScheme.primary,
-                                                contentColor = MaterialTheme.colorScheme.onPrimary
-                                            ) {
-                                                Icon(
-                                                    imageVector = Icons.Default.Add,
-                                                    contentDescription = stringResource(R.string.action_add_measurement_desc)
-                                                )
-                                            }
                                         }
                                     }
                                 }
@@ -1049,26 +1006,13 @@ fun OverviewScreen(
         }
     }
 
-    // ── Health Check-in Sheet & Medical Report Dialog ────────────────────────
-    val checkinSheetData by sharedViewModel.healthCheckinSheetData.collectAsState()
-    val showMedicalReport by sharedViewModel.showMedicalReportDialog.collectAsState()
-
-    if (checkinSheetData != null) {
-        val data = checkinSheetData!!
-        HealthCheckinSheet(
-            userId = data.userId,
-            measurementId = data.measurementId,
-            existingCheckin = data.existingCheckin ?: latestCheckin,
-            isStomaEnabled = isStomaEnabled,
-            isEndoEnabled = isEndoEnabled,
-            isGlutenEnabled = isGlutenEnabled,
-            onDismiss = { sharedViewModel.dismissHealthCheckinSheet() },
-            onSave = { checkin -> sharedViewModel.saveHealthCheckin(checkin) }
-        )
-    }
+    // ── Medical Report Dialog (HealthCheckinSheet is hosted globally in AppNavigation) ──
+    val showMedicalReport by sharedViewModel.showMedicalReportDialog.collectAsStateWithLifecycle()
 
     if (showMedicalReport && activeUser != null && activeUser.id != 0) {
-        val allMeasurementsForUser by sharedViewModel.getMeasurementsForUser(activeUserId).collectAsState(initial = emptyList())
+        val allMeasurementsForUser by remember(activeUserId) {
+            sharedViewModel.getMeasurementsForUser(activeUserId)
+        }.collectAsStateWithLifecycle(initialValue = emptyList())
         MedicalReportDialog(
             user = activeUser,
             measurements = allMeasurementsForUser,
@@ -1085,7 +1029,8 @@ fun OverviewScreen(
 @Composable
 fun SynthesisSection(
     user: com.health.openscale.core.data.User?,
-    latestCheckin: com.health.openscale.core.data.HealthCheckin?,
+    todayCheckin: HealthCheckin?,
+    lastPastCheckin: HealthCheckin?,
     stomaSummary: DailyStomaSummary,
     medicationIntakes: List<MedicationIntake>,
     latestMeasurement: AggregatedMeasurement?,
@@ -1100,12 +1045,16 @@ fun SynthesisSection(
     onConsultationClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val colors = clinicalColors()
     val scrollState = rememberScrollState()
     val todayFmt = remember { SimpleDateFormat("EEEE d MMMM yyyy", Locale.FRANCE) }
     val todayDateStr = remember { todayFmt.format(Date()).replaceFirstChar { it.uppercase() } }
+    val timeOnlyFmt = remember { SimpleDateFormat("HH:mm", Locale.getDefault()) }
+    val dateTimeFmt = remember { SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.getDefault()) }
+    val shortDateFmt = remember { SimpleDateFormat("dd/MM", Locale.FRANCE) }
 
     val todayIntakes = remember(medicationIntakes) {
-        medicationIntakes.filter { android.text.format.DateUtils.isToday(it.timestamp) }
+        medicationIntakes.filter { DateUtils.isToday(it.timestamp) }
     }
     val pendingEvaluations = remember(medicationIntakes) {
         val now = System.currentTimeMillis()
@@ -1124,6 +1073,16 @@ fun SynthesisSection(
         LocaleUtils.formatValueForDisplay(it.value.floatValue.toString(), it.type.unit)
     }
 
+    val waterTarget = stomaSummary.targetWaterMl.coerceAtLeast(1)
+    val waterCurrent = stomaSummary.totalWaterMl
+    val waterProgress = (waterCurrent.toFloat() / waterTarget).coerceIn(0f, 1f)
+    val animatedWaterProgress by animateFloatAsState(
+        targetValue = waterProgress,
+        animationSpec = tween(durationMillis = 450),
+        label = "synthesis_water_progress"
+    )
+    val waterPct = (waterProgress * 100).toInt()
+
     Column(
         modifier = modifier
             .fillMaxSize()
@@ -1135,9 +1094,8 @@ fun SynthesisSection(
         Card(
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(16.dp),
-            colors = CardDefaults.cardColors(
-                containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
-            )
+            colors = CardDefaults.cardColors(containerColor = colors.softBlueContainer),
+            border = BorderStroke(1.dp, colors.cardBorder.copy(alpha = 0.6f))
         ) {
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(
@@ -1150,13 +1108,13 @@ fun SynthesisSection(
                             modifier = Modifier
                                 .size(36.dp)
                                 .clip(CircleShape)
-                                .background(MaterialTheme.colorScheme.primary),
+                                .background(colors.brandNavy),
                             contentAlignment = Alignment.Center
                         ) {
                             Icon(
                                 imageVector = Icons.Default.LocalHospital,
                                 contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onPrimary,
+                                tint = if (colors.isDark) Color(0xFF00263F) else Color.White,
                                 modifier = Modifier.size(20.dp)
                             )
                         }
@@ -1165,12 +1123,12 @@ fun SynthesisSection(
                                 text = "Bilan Clinique Quotidien",
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onSurface
+                                color = colors.primaryText
                             )
                             Text(
                                 text = todayDateStr,
                                 style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                color = colors.secondaryText
                             )
                         }
                     }
@@ -1185,27 +1143,27 @@ fun SynthesisSection(
                     }
                 }
 
-                if (latestCheckin != null) {
+                if (todayCheckin != null) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         // EVA Badge
-                        val pain = latestCheckin.painScore
-                        val painColor = when {
-                            pain == null -> Color(0xFF757575)
-                            pain <= 3 -> Color(0xFF2E7D32)
-                            pain <= 6 -> Color(0xFFE65100)
-                            else -> Color(0xFFC62828)
+                        val pain = todayCheckin.painScore
+                        val (painBg, painBorder, painFg) = when {
+                            pain == null -> Triple(colors.softNeutralContainer, colors.cardBorder, colors.secondaryText)
+                            pain <= 3 -> Triple(colors.optimalBg, colors.optimalBorder, colors.optimalFg)
+                            pain <= 6 -> Triple(colors.warningBg, colors.warningBorder, colors.warningFg)
+                            else -> Triple(colors.criticalBg, colors.criticalBorder, colors.criticalFg)
                         }
                         Surface(
                             shape = RoundedCornerShape(8.dp),
-                            color = painColor.copy(alpha = 0.15f),
-                            border = BorderStroke(1.dp, painColor.copy(alpha = 0.4f))
+                            color = painBg,
+                            border = BorderStroke(1.dp, painBorder.copy(alpha = 0.6f))
                         ) {
                             Text(
                                 text = if (pain != null) "EVA $pain/10" else "EVA non renseignée",
-                                color = painColor,
+                                color = painFg,
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 12.sp,
                                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
@@ -1213,18 +1171,22 @@ fun SynthesisSection(
                         }
 
                         // Stoma Transit Badge
-                        val stomaLabel = when (latestCheckin.stomaOutput) {
+                        val stomaLabel = when (todayCheckin.stomaOutput) {
                             "HIGH_LIQUID" -> "Stomie liquide ⚠️"
                             "SLOW" -> "Stomie ralentie"
                             else -> "Stomie normale 🟢"
                         }
+                        val (stomaBg, stomaFg) = when (todayCheckin.stomaOutput) {
+                            "HIGH_LIQUID" -> colors.warningBg to colors.warningFg
+                            else -> colors.cardSurface to colors.brandNavy
+                        }
                         Surface(
                             shape = RoundedCornerShape(8.dp),
-                            color = Color(0xFF00365B).copy(alpha = 0.1f)
+                            color = stomaBg
                         ) {
                             Text(
                                 text = stomaLabel,
-                                color = Color(0xFF00365B),
+                                color = stomaFg,
                                 fontWeight = FontWeight.SemiBold,
                                 fontSize = 12.sp,
                                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
@@ -1232,14 +1194,14 @@ fun SynthesisSection(
                         }
 
                         // Hormonal Sensation (Post-hysterectomy)
-                        if (latestCheckin.cycleSensation == true) {
+                        if (todayCheckin.cycleSensation == true) {
                             Surface(
                                 shape = RoundedCornerShape(8.dp),
-                                color = Color(0xFFAD1457).copy(alpha = 0.1f)
+                                color = colors.hormonalBg
                             ) {
                                 Text(
                                     text = "Cycle ressenti 🌸",
-                                    color = Color(0xFFAD1457),
+                                    color = colors.hormonalFg,
                                     fontWeight = FontWeight.SemiBold,
                                     fontSize = 12.sp,
                                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
@@ -1253,14 +1215,23 @@ fun SynthesisSection(
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(12.dp)
                     ) {
-                        Text("Modifier le Check-in Santé 🩺")
+                        Text("Modifier le Check-in d'aujourd'hui 🩺")
                     }
                 } else {
                     Text(
                         text = "Aucun bilan de santé enregistré pour aujourd'hui.",
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = colors.secondaryText
                     )
+                    if (lastPastCheckin != null) {
+                        val lastDate = shortDateFmt.format(Date(lastPastCheckin.timestamp))
+                        val lastPain = lastPastCheckin.painScore?.let { " • EVA $it/10" } ?: ""
+                        Text(
+                            text = "Dernier check-in : le $lastDate$lastPain",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.secondaryText
+                        )
+                    }
                     Button(
                         onClick = onCheckinClick,
                         modifier = Modifier.fillMaxWidth(),
@@ -1285,20 +1256,17 @@ fun SynthesisSection(
             text = "Vos Piliers de Suivi Clinique",
             style = MaterialTheme.typography.titleMedium,
             fontWeight = FontWeight.Bold,
-            color = MaterialTheme.colorScheme.onSurface
+            color = colors.primaryText
         )
 
         // Pilier 1: Hydratation & Stomie
-        val waterTarget = stomaSummary.targetWaterMl.coerceAtLeast(1)
-        val waterCurrent = stomaSummary.totalWaterMl
-        val waterPct = ((waterCurrent.toFloat() / waterTarget) * 100).toInt().coerceIn(0, 100)
         Card(
             modifier = Modifier
                 .fillMaxWidth()
                 .clickable { onNavigateToSection(OverviewSection.HYDRATION) },
             shape = RoundedCornerShape(14.dp),
-            colors = CardDefaults.cardColors(containerColor = Color(0xFFF0F7F9)),
-            border = BorderStroke(1.dp, Color(0xFFB2DFDB))
+            colors = CardDefaults.cardColors(containerColor = colors.softTealContainer),
+            border = BorderStroke(1.dp, colors.brandTeal.copy(alpha = 0.4f))
         ) {
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(
@@ -1312,14 +1280,14 @@ fun SynthesisSection(
                             text = "Hydratation & Stomie",
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.Bold,
-                            color = Color(0xFF00365B)
+                            color = colors.brandNavy
                         )
                     }
                     Text(
                         text = "Gérer →",
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.Bold,
-                        color = Color(0xFF0077A8)
+                        color = colors.brandTeal
                     )
                 }
 
@@ -1332,35 +1300,36 @@ fun SynthesisSection(
                         text = "Eau bue auj. : ${String.format(Locale.FRANCE, "%.2f", waterCurrent / 1000.0)} L / ${String.format(Locale.FRANCE, "%.2f", waterTarget / 1000.0)} L",
                         style = MaterialTheme.typography.bodyMedium,
                         fontWeight = FontWeight.SemiBold,
-                        color = Color(0xFF37474F)
+                        color = colors.primaryText
                     )
                     Text(
                         text = "$waterPct%",
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.Bold,
-                        color = Color(0xFF0077A8)
+                        color = colors.brandTeal
                     )
                 }
 
                 LinearProgressIndicator(
-                    progress = { (waterCurrent.toFloat() / waterTarget).coerceIn(0f, 1f) },
+                    progress = { animatedWaterProgress },
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(8.dp)
                         .clip(RoundedCornerShape(4.dp)),
-                    color = Color(0xFF009DA8),
-                    trackColor = Color(0xFFE0F2F1)
+                    color = colors.brandTeal,
+                    trackColor = colors.cardSurface
                 )
 
-                val supportStatus = when (stomaSummary.daysSinceLastSupportChange) {
-                    0 -> "Support changé aujourd'hui"
-                    1 -> "Support changé hier (1j)"
+                val supportStatus = when {
+                    stomaSummary.lastSupportChangeTimestamp == null -> "Support : non renseigné"
+                    stomaSummary.daysSinceLastSupportChange == 0 -> "Support changé aujourd'hui"
+                    stomaSummary.daysSinceLastSupportChange == 1 -> "Support changé hier (1j)"
                     else -> "Support : il y a ${stomaSummary.daysSinceLastSupportChange} j"
                 }
                 Text(
                     text = "🚽 ${stomaSummary.pouchChangeCount} poche(s) changée(s) auj. • 🛡️ $supportStatus",
                     style = MaterialTheme.typography.bodySmall,
-                    color = Color(0xFF455A64)
+                    color = colors.secondaryText
                 )
             }
         }
@@ -1371,8 +1340,8 @@ fun SynthesisSection(
                 .fillMaxWidth()
                 .clickable { onNavigateToSection(OverviewSection.MEDICATION) },
             shape = RoundedCornerShape(14.dp),
-            colors = CardDefaults.cardColors(containerColor = Color(0xFFF9F7F5)),
-            border = BorderStroke(1.dp, Color(0xFFFFCCBC))
+            colors = CardDefaults.cardColors(containerColor = colors.softWarmContainer),
+            border = BorderStroke(1.dp, colors.warningBorder.copy(alpha = 0.55f))
         ) {
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(
@@ -1386,14 +1355,14 @@ fun SynthesisSection(
                             text = "Traitements & Soulagement",
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.Bold,
-                            color = Color(0xFF4E342E)
+                            color = colors.primaryText
                         )
                     }
                     Text(
                         text = "Consigner →",
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.Bold,
-                        color = Color(0xFFD84315)
+                        color = colors.warningFg
                     )
                 }
 
@@ -1401,37 +1370,37 @@ fun SynthesisSection(
                     text = "${todayIntakes.size} prise(s) enregistrée(s) aujourd'hui",
                     style = MaterialTheme.typography.bodyMedium,
                     fontWeight = FontWeight.SemiBold,
-                    color = Color(0xFF3E2723)
+                    color = colors.primaryText
                 )
 
                 if (pendingEvaluations.isNotEmpty()) {
                     val p = pendingEvaluations.first()
                     Surface(
                         shape = RoundedCornerShape(8.dp),
-                        color = Color(0xFFFFF3E0),
-                        border = BorderStroke(1.dp, Color(0xFFFFB74D))
+                        color = colors.warningBg,
+                        border = BorderStroke(1.dp, colors.warningBorder)
                     ) {
                         Text(
-                            text = "⚠️ Évaluation H+2 requise pour ${p.name} (EVA initial: ${p.initialPainScore}/10)",
+                            text = "⚠️ Évaluation H+1 requise pour ${p.name} (EVA initial: ${p.initialPainScore}/10)",
                             style = MaterialTheme.typography.bodySmall,
                             fontWeight = FontWeight.Bold,
-                            color = Color(0xFFE65100),
+                            color = colors.warningFg,
                             modifier = Modifier.padding(8.dp)
                         )
                     }
                 } else if (todayIntakes.isNotEmpty()) {
                     val last = todayIntakes.first()
-                    val timeStr = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(last.timestamp))
+                    val timeStr = timeOnlyFmt.format(Date(last.timestamp))
                     Text(
                         text = "Dernière prise : ${last.name} (${last.dosage}) à $timeStr",
                         style = MaterialTheme.typography.bodySmall,
-                        color = Color(0xFF5D4037)
+                        color = colors.secondaryText
                     )
                 } else {
                     Text(
                         text = "Aucune prise antalgique aujourd'hui. Appuyez pour ajouter Lamaline, Acupan...",
                         style = MaterialTheme.typography.bodySmall,
-                        color = Color(0xFF795548)
+                        color = colors.secondaryText
                     )
                 }
             }
@@ -1443,8 +1412,8 @@ fun SynthesisSection(
                 .fillMaxWidth()
                 .clickable { onNavigateToSection(OverviewSection.MEASUREMENTS) },
             shape = RoundedCornerShape(14.dp),
-            colors = CardDefaults.cardColors(containerColor = Color(0xFFF5F6F8)),
-            border = BorderStroke(1.dp, Color(0xFFCFD8DC))
+            colors = CardDefaults.cardColors(containerColor = colors.softNeutralContainer),
+            border = BorderStroke(1.dp, colors.cardBorder)
         ) {
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(
@@ -1458,19 +1427,19 @@ fun SynthesisSection(
                             text = "Mesures & Impédancemétrie",
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.Bold,
-                            color = Color(0xFF263238)
+                            color = colors.primaryText
                         )
                     }
                     Text(
                         text = "Courbes →",
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.Bold,
-                        color = Color(0xFF455A64)
+                        color = colors.brandNavy
                     )
                 }
 
                 if (latestMeasurement != null) {
-                    val dateStr = SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.getDefault()).format(
+                    val dateStr = dateTimeFmt.format(
                         Date(latestMeasurement.enriched.measurementWithValues.measurement.timestamp)
                     )
                     Row(
@@ -1482,27 +1451,27 @@ fun SynthesisSection(
                             text = "Dernière pesée : ${latestWeightStr ?: "--"}",
                             style = MaterialTheme.typography.bodyMedium,
                             fontWeight = FontWeight.Bold,
-                            color = Color(0xFF263238)
+                            color = colors.primaryText
                         )
                         if (latestWaterStr != null) {
                             Text(
                                 text = "Eau : $latestWaterStr",
                                 style = MaterialTheme.typography.bodyMedium,
                                 fontWeight = FontWeight.SemiBold,
-                                color = Color(0xFF0077A8)
+                                color = colors.brandTeal
                             )
                         }
                     }
                     Text(
                         text = "Mesuré le $dateStr",
                         style = MaterialTheme.typography.bodySmall,
-                        color = Color(0xFF78909C)
+                        color = colors.secondaryText
                     )
                 } else {
                     Text(
                         text = "Aucune pesée enregistrée. Connectez la balance Bluetooth pour synchroniser vos données.",
                         style = MaterialTheme.typography.bodySmall,
-                        color = Color(0xFF78909C)
+                        color = colors.secondaryText
                     )
                 }
             }
@@ -1513,7 +1482,7 @@ fun SynthesisSection(
             text = "Outils Médicaux & Prise en Charge",
             style = MaterialTheme.typography.titleMedium,
             fontWeight = FontWeight.Bold,
-            color = MaterialTheme.colorScheme.onSurface
+            color = colors.primaryText
         )
 
         Row(
@@ -1535,7 +1504,8 @@ fun SynthesisSection(
                 modifier = Modifier.weight(1.3f),
                 shape = RoundedCornerShape(12.dp),
                 colors = ButtonDefaults.buttonColors(
-                    containerColor = Color(0xFF00365B)
+                    containerColor = colors.brandNavy,
+                    contentColor = if (colors.isDark) Color(0xFF00263F) else Color.White
                 )
             ) {
                 Icon(Icons.Default.LocalHospital, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -1558,11 +1528,13 @@ fun NightWatchCard(
     onOpenSettings: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val colors = clinicalColors()
+
     Card(
         modifier = modifier.fillMaxWidth(),
         shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = Color.White),
-        border = BorderStroke(1.dp, Color(0xFF009DA8).copy(alpha = 0.35f))
+        colors = CardDefaults.cardColors(containerColor = colors.cardSurface),
+        border = BorderStroke(1.dp, colors.brandTeal.copy(alpha = 0.4f))
     ) {
         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             // Header
@@ -1576,13 +1548,13 @@ fun NightWatchCard(
                         modifier = Modifier
                             .size(34.dp)
                             .clip(CircleShape)
-                            .background(Color(0xFFE0F7FA)),
+                            .background(colors.softTealContainer),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
                             imageVector = Icons.Default.Watch,
                             contentDescription = null,
-                            tint = Color(0xFF00838F),
+                            tint = colors.brandTeal,
                             modifier = Modifier.size(18.dp)
                         )
                     }
@@ -1590,22 +1562,22 @@ fun NightWatchCard(
                         Text(
                             text = "Nuit & Montre Connectée",
                             style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                            color = Color(0xFF00365B)
+                            color = colors.brandNavy
                         )
                         Text(
                             text = "Galaxy Watch 6 • Connexion Santé",
                             style = MaterialTheme.typography.bodySmall,
-                            color = Color.Gray
+                            color = colors.secondaryText
                         )
                     }
                 }
 
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     if (isRefreshing) {
-                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = Color(0xFF009DA8))
+                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = colors.brandTeal)
                     } else {
                         IconButton(onClick = onRefresh, modifier = Modifier.size(32.dp)) {
-                            Icon(Icons.Default.Refresh, contentDescription = "Actualiser", tint = Color(0xFF009DA8), modifier = Modifier.size(18.dp))
+                            Icon(Icons.Default.Refresh, contentDescription = "Actualiser", tint = colors.brandTeal, modifier = Modifier.size(18.dp))
                         }
                     }
                 }
@@ -1619,53 +1591,59 @@ fun NightWatchCard(
                 // Metric 1: Sommeil
                 Surface(
                     shape = RoundedCornerShape(10.dp),
-                    color = Color(0xFFF0F4F8),
+                    color = colors.softNeutralContainer,
                     modifier = Modifier.weight(1f)
                 ) {
                     Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                             Text("😴", fontSize = 13.sp)
-                            Text("Sommeil", fontSize = 11.sp, color = Color.Gray, fontWeight = FontWeight.SemiBold)
+                            Text("Sommeil", fontSize = 11.sp, color = colors.secondaryText, fontWeight = FontWeight.SemiBold)
                         }
                         val duration = biomarkers?.sleep?.formattedAvgDuration ?: "--"
                         Text(
                             text = duration,
                             fontSize = 17.sp,
                             fontWeight = FontWeight.Bold,
-                            color = Color(0xFF00365B)
+                            color = colors.brandNavy
                         )
                         val awakeStr = if (biomarkers?.sleep?.hasData == true) {
                             "${biomarkers.sleep.avgAwakeningsPerNight.toInt()} réveil(s)"
                         } else "En attente"
-                        Text(awakeStr, fontSize = 10.sp, color = Color(0xFF546E7A))
+                        Text(awakeStr, fontSize = 10.sp, color = colors.secondaryText)
                     }
                 }
 
                 // Metric 2: Température basale
-                val isHighPhase = biomarkers?.temp?.highPhaseDetected == true
+                val tempSummary = biomarkers?.temp
+                val isHighPhase = tempSummary?.highPhaseDetected == true
+                val tempValue = tempSummary?.let { it.latestTempCelsius ?: it.avgTempCelsius }
                 Surface(
                     shape = RoundedCornerShape(10.dp),
-                    color = if (isHighPhase) Color(0xFFFCE4EC) else Color(0xFFF0F4F8),
+                    color = if (isHighPhase) colors.hormonalBg else colors.softNeutralContainer,
                     modifier = Modifier.weight(1f)
                 ) {
                     Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                             Text("🌡️", fontSize = 13.sp)
-                            Text("Temp. basale", fontSize = 11.sp, color = Color.Gray, fontWeight = FontWeight.SemiBold)
+                            Text("Temp. basale", fontSize = 11.sp, color = colors.secondaryText, fontWeight = FontWeight.SemiBold)
                         }
-                        val tempStr = if (biomarkers?.temp?.hasData == true) {
-                            String.format(Locale.FRANCE, "%.2f °C", biomarkers.temp.avgTempCelsius)
+                        val tempStr = if (tempSummary?.hasData == true && tempValue != null) {
+                            String.format(Locale.FRANCE, "%.2f °C", tempValue)
                         } else "--"
                         Text(
                             text = tempStr,
                             fontSize = 17.sp,
                             fontWeight = FontWeight.Bold,
-                            color = if (isHighPhase) Color(0xFFAD1457) else Color(0xFF00365B)
+                            color = if (isHighPhase) colors.hormonalFg else colors.brandNavy
                         )
-                        val phaseStr = if (isHighPhase) {
-                            "Phase lutéale active"
-                        } else if (biomarkers?.temp?.hasData == true) "Temp. stable" else "En attente"
-                        Text(phaseStr, fontSize = 10.sp, color = if (isHighPhase) Color(0xFFAD1457) else Color(0xFF546E7A))
+                        val phaseStr = when {
+                            isHighPhase -> "Phase lutéale (+${String.format(Locale.FRANCE, "%.2f", tempSummary?.deltaCelsius ?: 0f)}°)"
+                            tempSummary?.hasData == true && abs(tempSummary.deltaCelsius) >= 0.05f ->
+                                "Δ ${String.format(Locale.FRANCE, "%+.2f", tempSummary.deltaCelsius)}°C"
+                            tempSummary?.hasData == true -> "Temp. stable"
+                            else -> "En attente"
+                        }
+                        Text(phaseStr, fontSize = 10.sp, color = if (isHighPhase) colors.hormonalFg else colors.secondaryText)
                     }
                 }
             }
@@ -1677,13 +1655,13 @@ fun NightWatchCard(
                 // Metric 3: FC repos & VFC
                 Surface(
                     shape = RoundedCornerShape(10.dp),
-                    color = Color(0xFFF0F4F8),
+                    color = colors.softNeutralContainer,
                     modifier = Modifier.weight(1f)
                 ) {
                     Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                             Text("❤️", fontSize = 13.sp)
-                            Text("FC de repos", fontSize = 11.sp, color = Color.Gray, fontWeight = FontWeight.SemiBold)
+                            Text("FC de repos", fontSize = 11.sp, color = colors.secondaryText, fontWeight = FontWeight.SemiBold)
                         }
                         val hrStr = if (biomarkers?.heartRate?.hasData == true && biomarkers.heartRate.avgRestingBpm > 0) {
                             "${biomarkers.heartRate.avgRestingBpm} bpm"
@@ -1692,25 +1670,25 @@ fun NightWatchCard(
                             text = hrStr,
                             fontSize = 17.sp,
                             fontWeight = FontWeight.Bold,
-                            color = Color(0xFF00365B)
+                            color = colors.brandNavy
                         )
                         val hrvStr = if (biomarkers?.hrv?.hasData == true) {
                             "VFC : ${biomarkers.hrv.avgRmssdMs.toInt()} ms"
                         } else "Au réveil"
-                        Text(hrvStr, fontSize = 10.sp, color = Color(0xFF546E7A))
+                        Text(hrvStr, fontSize = 10.sp, color = colors.secondaryText)
                     }
                 }
 
                 // Metric 4: SpO2 nocturne
                 Surface(
                     shape = RoundedCornerShape(10.dp),
-                    color = Color(0xFFF0F4F8),
+                    color = colors.softNeutralContainer,
                     modifier = Modifier.weight(1f)
                 ) {
                     Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                             Text("🫁", fontSize = 13.sp)
-                            Text("SpO2 nocturne", fontSize = 11.sp, color = Color.Gray, fontWeight = FontWeight.SemiBold)
+                            Text("SpO2 nocturne", fontSize = 11.sp, color = colors.secondaryText, fontWeight = FontWeight.SemiBold)
                         }
                         val spo2Str = if (biomarkers?.spo2?.hasData == true && biomarkers.spo2.avgSpo2Percent > 0) {
                             String.format(Locale.FRANCE, "%.0f %%", biomarkers.spo2.avgSpo2Percent)
@@ -1719,12 +1697,12 @@ fun NightWatchCard(
                             text = spo2Str,
                             fontSize = 17.sp,
                             fontWeight = FontWeight.Bold,
-                            color = Color(0xFF00365B)
+                            color = colors.brandNavy
                         )
                         val minSpo2 = if (biomarkers?.spo2?.hasData == true && biomarkers.spo2.minSpo2Percent > 0) {
                             "Min: ${biomarkers.spo2.minSpo2Percent.toInt()}%"
                         } else "Oxygénation"
-                        Text(minSpo2, fontSize = 10.sp, color = Color(0xFF546E7A))
+                        Text(minSpo2, fontSize = 10.sp, color = colors.secondaryText)
                     }
                 }
             }
@@ -1735,20 +1713,10 @@ fun NightWatchCard(
                 val isHighPhase = biomarkers.temp.highPhaseDetected
                 val isFragmented = awakenings >= 3
 
-                val bannerColor = when {
-                    isFragmented -> Color(0xFFFFF3E0)
-                    isHighPhase -> Color(0xFFFCE4EC)
-                    else -> Color(0xFFE8F5E9)
-                }
-                val bannerBorder = when {
-                    isFragmented -> Color(0xFFFFB74D)
-                    isHighPhase -> Color(0xFFF48FB1)
-                    else -> Color(0xFFA5D6A7)
-                }
-                val bannerTextColor = when {
-                    isFragmented -> Color(0xFFE65100)
-                    isHighPhase -> Color(0xFF880E4F)
-                    else -> Color(0xFF2E7D32)
+                val (bannerColor, bannerBorder, bannerTextColor) = when {
+                    isFragmented -> Triple(colors.warningBg, colors.warningBorder, colors.warningFg)
+                    isHighPhase -> Triple(colors.hormonalBg, colors.hormonalBorder, colors.hormonalFg)
+                    else -> Triple(colors.optimalBg, colors.optimalBorder, colors.optimalFg)
                 }
 
                 val bannerText = when {
@@ -1779,7 +1747,7 @@ fun NightWatchCard(
             } else {
                 Surface(
                     shape = RoundedCornerShape(8.dp),
-                    color = Color(0xFFF9FAFB),
+                    color = colors.softNeutralContainer,
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Row(
@@ -1790,10 +1758,10 @@ fun NightWatchCard(
                         Text(
                             text = "Portez votre Galaxy Watch 6 cette nuit pour relever vos données.",
                             fontSize = 11.sp,
-                            color = Color.Gray,
+                            color = colors.secondaryText,
                             modifier = Modifier.weight(1f)
                         )
-                        androidx.compose.material3.TextButton(onClick = onOpenSettings) {
+                        TextButton(onClick = onOpenSettings) {
                             Text("Gérer l'accès", fontSize = 11.sp)
                         }
                     }
@@ -1809,15 +1777,17 @@ fun NightWatchCard(
 
 @Composable
 fun HydrationSection(
-    stomaRepo: StomaTrackingRepository,
+    allStomaEvents: List<StomaEvent>,
     summary: DailyStomaSummary,
     isNotificationEnabled: Boolean,
     onAddWater: (Int) -> Unit,
     onLogPouch: () -> Unit,
     onLogSupport: () -> Unit,
     onToggleNotification: (Boolean) -> Unit,
+    onUndoLastEvent: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val colors = clinicalColors()
     val scrollState = rememberScrollState()
 
     Column(
@@ -1839,28 +1809,28 @@ fun HydrationSection(
 
         // Today's events card
         TodayStomaEventsCard(
-            stomaRepo = stomaRepo,
-            summary = summary
+            allStomaEvents = allStomaEvents,
+            onUndoLastEvent = onUndoLastEvent
         )
 
         // Clinical advice card
         Card(
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(14.dp),
-            colors = CardDefaults.cardColors(containerColor = Color(0xFFE8F5E9)),
-            border = BorderStroke(1.dp, Color(0xFFA5D6A7))
+            colors = CardDefaults.cardColors(containerColor = colors.optimalBg),
+            border = BorderStroke(1.dp, colors.optimalBorder)
         ) {
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(
                     text = "💡 Recommandation Clinique Stomie & Hydratation",
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.Bold,
-                    color = Color(0xFF1B5E20)
+                    color = colors.optimalFg
                 )
                 Text(
                     text = "En colostomie, une hydratation minimale de 2,0 à 2,5 L/jour est indispensable pour assurer la fluidité du transit et compenser les pertes. Lors des épisodes de selles liquides ou d'Endo-Belly, privilégiez les bouillons salés et l'eau riche en électrolytes.",
                     style = MaterialTheme.typography.bodySmall,
-                    color = Color(0xFF2E7D32)
+                    color = colors.primaryText
                 )
             }
         }
@@ -1869,22 +1839,23 @@ fun HydrationSection(
 
 @Composable
 fun TodayStomaEventsCard(
-    stomaRepo: StomaTrackingRepository,
-    summary: DailyStomaSummary
+    allStomaEvents: List<StomaEvent>,
+    onUndoLastEvent: () -> Unit
 ) {
-    val context = LocalContext.current
-    val todayEvents = remember(summary) {
-        stomaRepo.getAllEvents()
-            .filter { android.text.format.DateUtils.isToday(it.timestamp) }
-            .reversed()
+    val colors = clinicalColors()
+    val todayEvents = remember(allStomaEvents) {
+        allStomaEvents
+            .filter { DateUtils.isToday(it.timestamp) }
+            .sortedByDescending { it.timestamp }
     }
     val timeFmt = remember { SimpleDateFormat("HH:mm", Locale.getDefault()) }
 
     Card(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = Color.White),
-        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
+        colors = CardDefaults.cardColors(containerColor = colors.cardSurface),
+        border = BorderStroke(1.dp, colors.cardBorder),
+        elevation = CardDefaults.cardElevation(defaultElevation = if (colors.isDark) 0.dp else 2.dp)
     ) {
         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Row(
@@ -1896,20 +1867,11 @@ fun TodayStomaEventsCard(
                     text = "Journal des Saisies du Jour",
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.Bold,
-                    color = Color(0xFF263238)
+                    color = colors.primaryText
                 )
 
                 if (todayEvents.isNotEmpty()) {
-                    TextButton(
-                        onClick = {
-                            if (stomaRepo.undoLastEvent()) {
-                                Toast.makeText(context, "Dernière action annulée", Toast.LENGTH_SHORT).show()
-                                if (stomaRepo.isNotificationEnabled()) {
-                                    StomaNotificationManager.showOrUpdateNotification(context, stomaRepo.getTodaySummary())
-                                }
-                            }
-                        }
-                    ) {
+                    TextButton(onClick = onUndoLastEvent) {
                         Text("Annuler dernière saisie ↩️", style = MaterialTheme.typography.labelSmall)
                     }
                 }
@@ -1919,7 +1881,7 @@ fun TodayStomaEventsCard(
                 Text(
                     text = "Aucune action enregistrée aujourd'hui. Utilisez les boutons ci-dessus pour ajouter vos verres d'eau et changements de poche.",
                     style = MaterialTheme.typography.bodySmall,
-                    color = Color(0xFF78909C)
+                    color = colors.secondaryText
                 )
             } else {
                 todayEvents.forEach { ev ->
@@ -1942,17 +1904,17 @@ fun TodayStomaEventsCard(
                             Text(
                                 text = label,
                                 style = MaterialTheme.typography.bodyMedium,
-                                color = Color(0xFF37474F)
+                                color = colors.primaryText
                             )
                         }
                         Text(
                             text = timeStr,
                             style = MaterialTheme.typography.bodySmall,
                             fontWeight = FontWeight.Bold,
-                            color = Color(0xFF78909C)
+                            color = colors.secondaryText
                         )
                     }
-                    HorizontalDivider(color = Color(0xFFECEFF1))
+                    HorizontalDivider(color = colors.cardBorder.copy(alpha = 0.5f))
                 }
             }
         }
@@ -1965,19 +1927,20 @@ fun TodayStomaEventsCard(
 
 @Composable
 fun MedicationTrackingSection(
-    context: android.content.Context,
-    medRepo: MedicationRepository,
     intakes: List<MedicationIntake>,
-    onIntakesUpdated: () -> Unit,
+    onLogIntake: (name: String, dosage: String, category: String, initialPainScore: Int, notes: String?, onDone: () -> Unit) -> Unit,
+    onEvaluateIntake: (id: String, postPainScore: Int, onDone: () -> Unit) -> Unit,
     onNavigateToFullLog: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
+    val colors = clinicalColors()
     val scrollState = rememberScrollState()
     val todayFmt = remember { SimpleDateFormat("HH:mm", Locale.getDefault()) }
 
     var selectedMolecule by remember { mutableStateOf("Lamaline") }
     var selectedDosage by remember { mutableStateOf("1 gélule") }
-    var painScore by remember { mutableStateOf(5) }
+    var painScore by remember { mutableIntStateOf(5) }
     var notes by remember { mutableStateOf("") }
     var customMolecule by remember { mutableStateOf("") }
     var customDosage by remember { mutableStateOf("") }
@@ -1991,7 +1954,7 @@ fun MedicationTrackingSection(
     }
 
     val todayIntakes = remember(intakes) {
-        intakes.filter { android.text.format.DateUtils.isToday(it.timestamp) }
+        intakes.filter { DateUtils.isToday(it.timestamp) }
     }
 
     Column(
@@ -2004,29 +1967,32 @@ fun MedicationTrackingSection(
         // Pending Evaluation Card (if any intake is pending post evaluation)
         if (pendingEvaluations.isNotEmpty()) {
             val pending = pendingEvaluations.first()
-            var evalScore by remember(pending.id) { mutableStateOf(2) }
+            val initialPain = pending.initialPainScore ?: 5
+            var evalScore by remember(pending.id) { mutableIntStateOf(initialPain.coerceAtMost(2)) }
+            val delta = (initialPain - evalScore).coerceAtLeast(0)
+            val estimatedRelief = if (initialPain > 0) ((delta.toDouble() / initialPain) * 100).toInt() else 100
 
             Card(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(16.dp),
-                colors = CardDefaults.cardColors(containerColor = Color(0xFFFFF3E0)),
-                border = BorderStroke(1.dp, Color(0xFFFFB74D))
+                colors = CardDefaults.cardColors(containerColor = colors.warningBg),
+                border = BorderStroke(1.dp, colors.warningBorder)
             ) {
                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text("⏱️", fontSize = 20.sp)
                         Column {
                             Text(
-                                text = "Évaluation d'Efficacité (H+1 / H+2)",
+                                text = "Évaluation d'Efficacité à H+1",
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.Bold,
-                                color = Color(0xFFE65100)
+                                color = colors.warningFg
                             )
                             val timeStr = todayFmt.format(Date(pending.timestamp))
                             Text(
                                 text = "Prise de ${pending.name} (${pending.dosage}) à $timeStr (EVA initial : ${pending.initialPainScore}/10)",
                                 style = MaterialTheme.typography.bodySmall,
-                                color = Color(0xFF5D4037)
+                                color = colors.primaryText
                             )
                         }
                     }
@@ -2035,7 +2001,7 @@ fun MedicationTrackingSection(
                         text = "Douleur actuelle (EVA après traitement) : $evalScore / 10",
                         style = MaterialTheme.typography.bodyMedium,
                         fontWeight = FontWeight.Bold,
-                        color = Color(0xFF3E2723)
+                        color = colors.primaryText
                     )
 
                     Slider(
@@ -2044,20 +2010,38 @@ fun MedicationTrackingSection(
                         valueRange = 0f..10f,
                         steps = 9,
                         colors = SliderDefaults.colors(
-                            thumbColor = Color(0xFFE65100),
-                            activeTrackColor = Color(0xFFE65100)
+                            thumbColor = colors.warningFg,
+                            activeTrackColor = colors.warningFg
                         )
                     )
 
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = colors.optimalBg,
+                        border = BorderStroke(1.dp, colors.optimalBorder.copy(alpha = 0.6f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = "Soulagement estimé : $estimatedRelief%",
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.Bold,
+                            color = colors.optimalFg,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                        )
+                    }
+
                     Button(
                         onClick = {
-                            medRepo.evaluateIntake(pending.id, evalScore)
-                            onIntakesUpdated()
-                            Toast.makeText(context, "Évaluation enregistrée avec succès", Toast.LENGTH_SHORT).show()
+                            onEvaluateIntake(pending.id, evalScore) {
+                                Toast.makeText(context, "Évaluation enregistrée avec succès", Toast.LENGTH_SHORT).show()
+                            }
                         },
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(10.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFE65100))
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = colors.warningFg,
+                            contentColor = if (colors.isDark) Color(0xFF2B1700) else Color.White
+                        )
                     ) {
                         Text("Valider le soulagement", fontWeight = FontWeight.Bold)
                     }
@@ -2069,8 +2053,9 @@ fun MedicationTrackingSection(
         Card(
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(16.dp),
-            colors = CardDefaults.cardColors(containerColor = Color.White),
-            elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
+            colors = CardDefaults.cardColors(containerColor = colors.cardSurface),
+            border = BorderStroke(1.dp, colors.cardBorder),
+            elevation = CardDefaults.cardElevation(defaultElevation = if (colors.isDark) 0.dp else 2.dp)
         ) {
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -2079,15 +2064,15 @@ fun MedicationTrackingSection(
                         text = "Consigner une Prise de Traitement",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold,
-                        color = Color(0xFF00365B)
+                        color = colors.brandNavy
                     )
                 }
 
                 // Pain level before intake
-                val painColor = when {
-                    painScore <= 3 -> Color(0xFF2E7D32)
-                    painScore <= 6 -> Color(0xFFE65100)
-                    else -> Color(0xFFC62828)
+                val (painBg, painFg) = when {
+                    painScore <= 3 -> colors.optimalBg to colors.optimalFg
+                    painScore <= 6 -> colors.warningBg to colors.warningFg
+                    else -> colors.criticalBg to colors.criticalFg
                 }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -2097,16 +2082,19 @@ fun MedicationTrackingSection(
                     Text(
                         text = "Douleur ressentie (EVA au moment de la prise) :",
                         style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = FontWeight.SemiBold
+                        fontWeight = FontWeight.SemiBold,
+                        color = colors.primaryText,
+                        modifier = Modifier.weight(1f)
                     )
+                    Spacer(modifier = Modifier.width(8.dp))
                     Surface(
                         shape = RoundedCornerShape(8.dp),
-                        color = painColor.copy(alpha = 0.15f),
-                        border = BorderStroke(1.dp, painColor)
+                        color = painBg,
+                        border = BorderStroke(1.dp, painFg)
                     ) {
                         Text(
                             text = "EVA $painScore/10",
-                            color = painColor,
+                            color = painFg,
                             fontWeight = FontWeight.Bold,
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                         )
@@ -2119,31 +2107,34 @@ fun MedicationTrackingSection(
                     valueRange = 0f..10f,
                     steps = 9,
                     colors = SliderDefaults.colors(
-                        thumbColor = painColor,
-                        activeTrackColor = painColor
+                        thumbColor = painFg,
+                        activeTrackColor = painFg
                     )
                 )
 
                 Text(
                     text = "Molécule :",
                     style = MaterialTheme.typography.bodyMedium,
-                    fontWeight = FontWeight.SemiBold
+                    fontWeight = FontWeight.SemiBold,
+                    color = colors.primaryText
                 )
 
                 // Quick molecule selection chips
-                val molecules = listOf(
-                    Triple("Lamaline", "1 gélule", "Antalgique morphinique / paracétamol"),
-                    Triple("Acupan", "20mg (1 ampoule)", "Antalgique central (Néfopam)"),
-                    Triple("Spasfon", "80mg (1 lyoc)", "Antispasmodique"),
-                    Triple("Doliprane", "1000mg", "Paracétamol"),
-                    Triple("Autre...", "", "Autre")
-                )
+                val molecules = remember {
+                    listOf(
+                        Triple("Lamaline", "1 gélule", "Antalgique morphinique / paracétamol"),
+                        Triple("Acupan", "20mg (1 ampoule)", "Antalgique central (Néfopam)"),
+                        Triple("Spasfon", "80mg (1 lyoc)", "Antispasmodique"),
+                        Triple("Doliprane", "1000mg", "Paracétamol"),
+                        Triple("Autre...", "", "Autre")
+                    )
+                }
 
                 LazyRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    items(molecules) { (name, defaultDosage, category) ->
+                    items(molecules, key = { it.first }) { (name, defaultDosage, _) ->
                         val isSelected = selectedMolecule == name
                         FilterChip(
                             selected = isSelected,
@@ -2193,19 +2184,19 @@ fun MedicationTrackingSection(
                         val dosage = if (selectedMolecule == "Autre...") customDosage.trim() else selectedDosage
                         if (name.isNotBlank()) {
                             val cat = molecules.find { it.first == selectedMolecule }?.third ?: "Antalgique"
-                            medRepo.logIntake(
-                                name = name,
-                                dosage = dosage,
-                                category = cat,
-                                initialPainScore = painScore,
-                                notes = notes.takeIf { it.isNotBlank() }
-                            )
-                            onIntakesUpdated()
-                            Toast.makeText(context, "Prise enregistrée : $name à $painScore/10", Toast.LENGTH_SHORT).show()
-                            notes = ""
-                            if (selectedMolecule == "Autre...") {
-                                customMolecule = ""
-                                customDosage = ""
+                            onLogIntake(
+                                name,
+                                dosage,
+                                cat,
+                                painScore,
+                                notes.takeIf { it.isNotBlank() }
+                            ) {
+                                Toast.makeText(context, "Prise enregistrée : $name à $painScore/10", Toast.LENGTH_SHORT).show()
+                                notes = ""
+                                if (selectedMolecule == "Autre...") {
+                                    customMolecule = ""
+                                    customDosage = ""
+                                }
                             }
                         } else {
                             Toast.makeText(context, "Veuillez renseigner le nom du médicament", Toast.LENGTH_SHORT).show()
@@ -2223,22 +2214,23 @@ fun MedicationTrackingSection(
         Card(
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(16.dp),
-            colors = CardDefaults.cardColors(containerColor = Color.White),
-            elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
+            colors = CardDefaults.cardColors(containerColor = colors.cardSurface),
+            border = BorderStroke(1.dp, colors.cardBorder),
+            elevation = CardDefaults.cardElevation(defaultElevation = if (colors.isDark) 0.dp else 2.dp)
         ) {
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
                     text = "Prises du Jour (${todayIntakes.size})",
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.Bold,
-                    color = Color(0xFF263238)
+                    color = colors.primaryText
                 )
 
                 if (todayIntakes.isEmpty()) {
                     Text(
                         text = "Aucun traitement consigné pour aujourd'hui.",
                         style = MaterialTheme.typography.bodySmall,
-                        color = Color(0xFF78909C)
+                        color = colors.secondaryText
                     )
                 } else {
                     todayIntakes.forEach { intake ->
@@ -2258,12 +2250,12 @@ fun MedicationTrackingSection(
                                     text = "${intake.name} (${intake.dosage})",
                                     fontWeight = FontWeight.Bold,
                                     style = MaterialTheme.typography.bodyMedium,
-                                    color = Color(0xFF00365B)
+                                    color = colors.brandNavy
                                 )
                                 Text(
                                     text = timeStr,
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = Color(0xFF78909C)
+                                    color = colors.secondaryText
                                 )
                             }
 
@@ -2280,15 +2272,15 @@ fun MedicationTrackingSection(
                                     Text(
                                         text = "EVA initial $initial/10 → EVA post $post/10",
                                         style = MaterialTheme.typography.bodySmall,
-                                        color = Color(0xFF37474F)
+                                        color = colors.primaryText
                                     )
                                     Surface(
                                         shape = RoundedCornerShape(6.dp),
-                                        color = Color(0xFFE8F5E9)
+                                        color = colors.optimalBg
                                     ) {
                                         Text(
                                             text = "Soulagement : $relief%",
-                                            color = Color(0xFF2E7D32),
+                                            color = colors.optimalFg,
                                             fontWeight = FontWeight.Bold,
                                             fontSize = 11.sp,
                                             modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
@@ -2298,15 +2290,15 @@ fun MedicationTrackingSection(
                                     Text(
                                         text = "EVA au moment de la prise : $initial/10",
                                         style = MaterialTheme.typography.bodySmall,
-                                        color = Color(0xFF37474F)
+                                        color = colors.primaryText
                                     )
                                     Surface(
                                         shape = RoundedCornerShape(6.dp),
-                                        color = Color(0xFFFFF3E0)
+                                        color = colors.warningBg
                                     ) {
                                         Text(
-                                            text = "⏳ En attente H+2",
-                                            color = Color(0xFFE65100),
+                                            text = "⏳ En attente H+1",
+                                            color = colors.warningFg,
                                             fontWeight = FontWeight.Bold,
                                             fontSize = 11.sp,
                                             modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
@@ -2314,7 +2306,7 @@ fun MedicationTrackingSection(
                                     }
                                 }
                             }
-                            HorizontalDivider(color = Color(0xFFECEFF1))
+                            HorizontalDivider(color = colors.cardBorder.copy(alpha = 0.5f))
                         }
                     }
                 }

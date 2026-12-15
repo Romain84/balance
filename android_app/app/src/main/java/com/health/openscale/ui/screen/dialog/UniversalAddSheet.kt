@@ -9,8 +9,8 @@
  */
 package com.health.openscale.ui.screen.dialog
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -20,13 +20,15 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.LocalDrink
+import androidx.compose.material.icons.filled.LocalHospital
 import androidx.compose.material.icons.filled.MedicalServices
 import androidx.compose.material.icons.filled.Medication
 import androidx.compose.material.icons.filled.MonitorWeight
@@ -47,12 +49,14 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
+import com.health.openscale.ui.theme.clinicalColors
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun UniversalAddSheet(
+    hasTodayCheckin: Boolean = false,
     onDismiss: () -> Unit,
+    onOpenHealthCheckin: () -> Unit = {},
     onLogPouchChange: () -> Unit,
     onLogSupportChange: () -> Unit,
     onAddWater250: () -> Unit,
@@ -61,6 +65,7 @@ fun UniversalAddSheet(
     onNewMeasurement: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val colors = clinicalColors()
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -71,6 +76,7 @@ fun UniversalAddSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp)
                 .padding(bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -85,28 +91,56 @@ fun UniversalAddSheet(
                     Text(
                         text = "Ajout Rapide",
                         style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
-                        color = Color(0xFF00365B)
+                        color = colors.brandNavy
                     )
                     Text(
                         text = "Sélectionnez l'action à enregistrer",
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = colors.secondaryText
                     )
                 }
                 IconButton(onClick = onDismiss) {
-                    Icon(Icons.Default.Close, contentDescription = "Fermer")
+                    Icon(
+                        imageVector = Icons.Default.Close,
+                        contentDescription = "Fermer",
+                        tint = colors.secondaryText
+                    )
                 }
             }
 
-            Spacer(modifier = Modifier.height(6.dp))
+            Spacer(modifier = Modifier.height(4.dp))
+
+            // 0. Check-in Santé du jour (Action clinique prioritaire)
+            QuickActionItem(
+                icon = if (hasTodayCheckin) Icons.Default.CheckCircle else Icons.Default.LocalHospital,
+                iconTint = if (hasTodayCheckin) colors.optimalFg else colors.hormonalFg,
+                iconBg = if (hasTodayCheckin) colors.optimalBg else colors.hormonalBg,
+                containerColor = if (hasTodayCheckin) colors.optimalBg.copy(alpha = 0.45f) else colors.hormonalBg.copy(alpha = 0.45f),
+                borderColor = if (hasTodayCheckin) colors.optimalBorder else colors.hormonalBorder,
+                title = "Check-in Santé du jour",
+                subtitle = if (hasTodayCheckin) {
+                    "Déjà rempli aujourd'hui — appuyer pour modifier"
+                } else {
+                    "À remplir : douleur EVA, stomie, cycle hormonal & gluten"
+                },
+                statusBadge = if (hasTodayCheckin) "Fait ✓" else "À faire",
+                statusBadgeBg = if (hasTodayCheckin) colors.optimalBg else colors.hormonalBg,
+                statusBadgeFg = if (hasTodayCheckin) colors.optimalFg else colors.hormonalFg,
+                onClick = {
+                    onDismiss()
+                    onOpenHealthCheckin()
+                }
+            )
 
             // 1. Changement de poche
             QuickActionItem(
                 icon = Icons.Default.MedicalServices,
-                iconTint = Color(0xFF00695C),
-                iconBg = Color(0xFFE0F2F1),
+                iconTint = colors.brandEmerald,
+                iconBg = colors.softTealContainer,
+                containerColor = colors.cardSurface,
+                borderColor = colors.cardBorder,
                 title = "Changement de poche",
-                subtitle = "Poche seule Coloplast 60mm (grise ou noire)",
+                subtitle = "Coloplast SenSura® Mio Click 50mm",
                 onClick = {
                     onLogPouchChange()
                     onDismiss()
@@ -116,8 +150,10 @@ fun UniversalAddSheet(
             // 2. Changement complet
             QuickActionItem(
                 icon = Icons.Default.MedicalServices,
-                iconTint = Color(0xFF00365B),
-                iconBg = Color(0xFFE1F5FE),
+                iconTint = colors.brandNavy,
+                iconBg = colors.softBlueContainer,
+                containerColor = colors.cardSurface,
+                borderColor = colors.cardBorder,
                 title = "Changement complet du support",
                 subtitle = "Support semi-convexe + anneau Brava + poche",
                 onClick = {
@@ -129,8 +165,10 @@ fun UniversalAddSheet(
             // 3. Verre d'eau 25cl
             QuickActionItem(
                 icon = Icons.Default.LocalDrink,
-                iconTint = Color(0xFF0277BD),
-                iconBg = Color(0xFFE1F5FE),
+                iconTint = colors.brandTeal,
+                iconBg = colors.softBlueContainer,
+                containerColor = colors.cardSurface,
+                borderColor = colors.cardBorder,
                 title = "1 verre d'eau (25 cl)",
                 subtitle = "+ 250 ml d'hydratation",
                 onClick = {
@@ -142,8 +180,10 @@ fun UniversalAddSheet(
             // 4. Bouteille 50cl
             QuickActionItem(
                 icon = Icons.Default.WaterDrop,
-                iconTint = Color(0xFF01579B),
-                iconBg = Color(0xFFE0F7FA),
+                iconTint = colors.brandNavy,
+                iconBg = colors.softTealContainer,
+                containerColor = colors.cardSurface,
+                borderColor = colors.cardBorder,
                 title = "1 bouteille 50 cl",
                 subtitle = "+ 500 ml d'hydratation",
                 onClick = {
@@ -155,8 +195,10 @@ fun UniversalAddSheet(
             // 5. Médicament
             QuickActionItem(
                 icon = Icons.Default.Medication,
-                iconTint = Color(0xFF2E7D32),
-                iconBg = Color(0xFFE8F5E9),
+                iconTint = colors.optimalFg,
+                iconBg = colors.optimalBg,
+                containerColor = colors.cardSurface,
+                borderColor = colors.cardBorder,
                 title = "Prise de médicament",
                 subtitle = "Lamaline, Spasfon, Acupan... avec suivi EVA",
                 onClick = {
@@ -168,8 +210,10 @@ fun UniversalAddSheet(
             // 6. Nouvelle pesée manuelle
             QuickActionItem(
                 icon = Icons.Default.MonitorWeight,
-                iconTint = Color(0xFF6A1B9A),
-                iconBg = Color(0xFFF3E5F5),
+                iconTint = colors.warningFg,
+                iconBg = colors.softWarmContainer,
+                containerColor = colors.cardSurface,
+                borderColor = colors.cardBorder,
                 title = "Nouvelle pesée manuelle",
                 subtitle = "Poids, masse hydrique, impédancemétrie",
                 onClick = {
@@ -186,15 +230,21 @@ private fun QuickActionItem(
     icon: ImageVector,
     iconTint: Color,
     iconBg: Color,
+    containerColor: Color,
+    borderColor: Color,
     title: String,
     subtitle: String,
+    statusBadge: String? = null,
+    statusBadgeBg: Color = Color.Transparent,
+    statusBadgeFg: Color = Color.Unspecified,
     onClick: () -> Unit
 ) {
+    val colors = clinicalColors()
     Surface(
         onClick = onClick,
         shape = RoundedCornerShape(14.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.15f)),
+        color = containerColor,
+        border = BorderStroke(1.dp, borderColor.copy(alpha = 0.55f)),
         modifier = Modifier.fillMaxWidth()
     ) {
         Row(
@@ -218,15 +268,34 @@ private fun QuickActionItem(
             }
 
             Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                    color = MaterialTheme.colorScheme.onSurface
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                        color = colors.primaryText,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    if (statusBadge != null) {
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = statusBadgeBg
+                        ) {
+                            Text(
+                                text = statusBadge,
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                color = statusBadgeFg,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
+                }
                 Text(
                     text = subtitle,
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = colors.secondaryText
                 )
             }
         }

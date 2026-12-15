@@ -12,6 +12,7 @@ package com.health.openscale.core.service
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.graphics.Paint
 import androidx.test.core.app.ApplicationProvider
 import com.google.common.truth.Truth.assertThat
 import com.health.openscale.core.data.ActivityLevel
@@ -19,33 +20,54 @@ import com.health.openscale.core.data.GenderType
 import com.health.openscale.core.data.HealthCheckin
 import com.health.openscale.core.data.MeasurementType
 import com.health.openscale.core.data.User
+import com.health.openscale.core.di.clinicalEntryPoint
 import com.health.openscale.core.healthconnect.ClinicalHeartRateSummary
 import com.health.openscale.core.healthconnect.ClinicalHrvSummary
 import com.health.openscale.core.healthconnect.ClinicalSleepSummary
 import com.health.openscale.core.healthconnect.ClinicalSpo2Summary
 import com.health.openscale.core.healthconnect.ClinicalStepsSummary
 import com.health.openscale.core.healthconnect.ClinicalTempSummary
+import com.health.openscale.core.medication.MedicationRepository
+import com.health.openscale.core.stoma.StomaTrackingRepository
 import com.health.openscale.testutil.Fixtures
+import org.junit.After
+import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import java.io.File
 import java.io.OutputStream
+import java.util.Locale
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
 class MedicalReportGeneratorTest {
 
+    private data class DrawnText(val pageNumber: Int, val text: String, val color: Int)
+
     private class FakePdfDocumentAdapter : PdfDocumentAdapter {
         private val bitmaps = mutableListOf<Bitmap>()
         val finishedPages = mutableListOf<Int>()
+        val drawnTexts = mutableListOf<DrawnText>()
+
+        private class RecordingCanvas(
+            bitmap: Bitmap,
+            private val pageNumber: Int,
+            private val sink: MutableList<DrawnText>
+        ) : Canvas(bitmap) {
+            override fun drawText(text: String, x: Float, y: Float, paint: Paint) {
+                sink.add(DrawnText(pageNumber, text, paint.color))
+                super.drawText(text, x, y, paint)
+            }
+        }
 
         private class Page(val pageNumber: Int, override val canvas: Canvas) : PdfPageHandle
 
         override fun startPage(width: Int, height: Int, pageNumber: Int): PdfPageHandle {
             val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
             bitmaps.add(bitmap)
-            return Page(pageNumber, Canvas(bitmap))
+            return Page(pageNumber, RecordingCanvas(bitmap, pageNumber, drawnTexts))
         }
 
         override fun finishPage(page: PdfPageHandle) {
@@ -61,6 +83,8 @@ class MedicalReportGeneratorTest {
             bitmaps.forEach { if (!it.isRecycled) it.recycle() }
             bitmaps.clear()
         }
+
+        fun allText(): String = drawnTexts.joinToString("\n") { it.text }
     }
 
     private val context: Context get() = ApplicationProvider.getApplicationContext()
@@ -74,6 +98,38 @@ class MedicalReportGeneratorTest {
         activityLevel = ActivityLevel.MODERATE,
         useAssistedWeighing = false
     )
+
+    @Before
+    fun setUp() {
+        cleanupClinicalState()
+    }
+
+    @After
+    fun tearDown() {
+        cleanupClinicalState()
+    }
+
+    private fun cleanupClinicalState() {
+        listOf(
+            "stoma_tracking_events.json",
+            "stoma_tracking_events.json.tmp",
+            "medications_intake.json",
+            "medications_intake.json.tmp"
+        ).forEach { File(context.filesDir, it).delete() }
+
+        context.getSharedPreferences("stoma_tracking_prefs", Context.MODE_PRIVATE)
+            .edit()
+            .clear()
+            .commit()
+
+        val entryPoint = runCatching { context.clinicalEntryPoint() }.getOrNull()
+        entryPoint?.medicationRepository()?.loadIntakes()
+        entryPoint?.stomaTrackingRepository()?.let { stoma ->
+            stoma.getAllEvents().forEach { stoma.deleteEvent(it.id) }
+            stoma.setTargetWaterMl(2500)
+            stoma.setNotificationEnabled(true)
+        }
+    }
 
     @Test
     fun `generateReport produces valid non-empty PDF file with default data`() {
@@ -169,5 +225,144 @@ class MedicalReportGeneratorTest {
         assertThat(pdfFile.exists()).isTrue()
         assertThat(pdfFile.length()).isGreaterThan(0L)
         assertThat(fakeDoc.finishedPages).containsExactly(1, 2).inOrder()
+    }
+
+    @Test
+    fun `generateReport uses missing data guards and avoids false critical dehydration alert`() {
+        val fakeDoc = FakePdfDocumentAdapter()
+        val now = System.currentTimeMillis()
+        val mildCheckin = HealthCheckin(
+            id = 1,
+            userId = 1,
+            timestamp = now,
+            painScore = 2,
+            cycleSensation = false,
+            stomaIncident = false,
+            bristolScale = null,
+            bloatingLevel = "NONE",
+            glutenExposure = "NONE"
+        )
+
+        MedicalReportGenerator.generateReport(
+            context = context,
+            user = testUser,
+            months = 0,
+            measurements = emptyList(),
+            checkins = listOf(mildCheckin),
+            periodDays = 7,
+            documentFactory = { fakeDoc }
+        )
+
+        val rendered = fakeDoc.allText()
+        assertThat(rendered).contains("COLOPLAST SENSURA® MIO CLICK 50MM")
+        assertThat(rendered).contains("15-30mm (50mm)")
+        assertThat(rendered).contains("--")
+        assertThat(rendered).contains("Non renseigné")
+        assertThat(rendered).contains("ÉQUILIBRE OPTIMAL")
+        assertThat(rendered).doesNotContain("ATTENTION REQUISE")
+        assertThat(rendered).doesNotContain("Déficit hydrique")
+        assertClinicalTextCompliance(rendered)
+    }
+
+    @Test
+    fun `generateReport renders real stoma and medication data across 7d 30d and 3m periods`() {
+        val entryPoint = runCatching { context.clinicalEntryPoint() }.getOrNull()
+        val stomaRepo = entryPoint?.stomaTrackingRepository() ?: StomaTrackingRepository(context)
+        val medRepo = entryPoint?.medicationRepository() ?: MedicationRepository(context)
+
+        stomaRepo.addWater(2000)
+        stomaRepo.logPouchChange("Poche 50mm")
+        stomaRepo.logSupportChange("Support 50mm")
+        medRepo.logIntake(
+            name = "Paracétamol",
+            dosage = "1000 mg",
+            initialPainScore = 8,
+            postPainScore = 2
+        )
+
+        val now = System.currentTimeMillis()
+        val checkin = HealthCheckin(
+            id = 2,
+            userId = 1,
+            timestamp = now,
+            painScore = 3,
+            cycleSensation = true,
+            stomaIncident = false,
+            bristolScale = 4,
+            bloatingLevel = "NONE",
+            glutenExposure = "NONE"
+        )
+
+        val periods = listOf(
+            0 to 7,
+            1 to null,
+            3 to null
+        )
+
+        for ((months, periodDays) in periods) {
+            val fakeDoc = FakePdfDocumentAdapter()
+            val pdfFile = MedicalReportGenerator.generateReport(
+                context = context,
+                user = testUser,
+                months = months,
+                measurements = emptyList(),
+                checkins = listOf(checkin),
+                periodDays = periodDays,
+                documentFactory = { fakeDoc }
+            )
+
+            assertThat(pdfFile.exists()).isTrue()
+            assertThat(fakeDoc.finishedPages).containsExactly(1, 2).inOrder()
+
+            val rendered = fakeDoc.allText()
+            assertThat(rendered).contains("2,00 L / j")
+            assertThat(rendered).contains("Total : 1 poche(s)")
+            assertThat(rendered).contains("Support semi-convexe 15-30mm (50mm)")
+            assertThat(rendered).contains("Paracétamol")
+            assertThat(rendered).contains("Soulagement moyen : 75%")
+            assertThat(rendered).contains("50MM")
+            assertClinicalTextCompliance(rendered)
+        }
+    }
+
+    @Test
+    fun `generateReport triggers critical dehydration alert only when low water is actually logged`() {
+        val entryPoint = runCatching { context.clinicalEntryPoint() }.getOrNull()
+        val stomaRepo = entryPoint?.stomaTrackingRepository() ?: StomaTrackingRepository(context)
+        stomaRepo.addWater(1000)
+
+        val checkin = HealthCheckin(
+            id = 3,
+            userId = 1,
+            timestamp = System.currentTimeMillis(),
+            painScore = 2,
+            stomaIncident = false
+        )
+
+        val fakeDoc = FakePdfDocumentAdapter()
+        MedicalReportGenerator.generateReport(
+            context = context,
+            user = testUser,
+            months = 0,
+            measurements = emptyList(),
+            checkins = listOf(checkin),
+            periodDays = 7,
+            documentFactory = { fakeDoc }
+        )
+
+        val rendered = fakeDoc.allText()
+        assertThat(rendered).contains("1,00 L / j")
+        assertThat(rendered).contains("Déficit hydrique (<1.5L)")
+        assertThat(rendered).contains("ATTENTION REQUISE")
+        assertClinicalTextCompliance(rendered)
+    }
+
+    private fun assertClinicalTextCompliance(rendered: String) {
+        val upper = rendered.uppercase(Locale.FRANCE)
+        val lower = rendered.lowercase(Locale.FRANCE)
+        assertThat(upper).doesNotContain("60MM")
+        assertThat(rendered).doesNotContain("15-40mm")
+        assertThat(upper).doesNotContain("ALD 100%")
+        assertThat(lower).doesNotContain("règles")
     }
 }

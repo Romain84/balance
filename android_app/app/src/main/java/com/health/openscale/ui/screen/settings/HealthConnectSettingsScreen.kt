@@ -12,8 +12,8 @@ package com.health.openscale.ui.screen.settings
 import android.content.Intent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -32,7 +32,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
-import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Watch
 import androidx.compose.material3.Button
@@ -49,7 +48,6 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -67,19 +65,24 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.health.connect.client.HealthConnectClient
 import androidx.health.connect.client.PermissionController
-import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.health.openscale.R
-import com.health.openscale.core.healthconnect.ClinicalHealthConnectReader
+import com.health.openscale.core.di.clinicalEntryPoint
 import com.health.openscale.core.healthconnect.ClinicalHeartRateSummary
+import com.health.openscale.core.healthconnect.ClinicalHrvSummary
 import com.health.openscale.core.healthconnect.ClinicalSleepSummary
+import com.health.openscale.core.healthconnect.ClinicalSpo2Summary
 import com.health.openscale.core.healthconnect.ClinicalStepsSummary
 import com.health.openscale.core.healthconnect.ClinicalTempSummary
 import com.health.openscale.core.healthconnect.HealthConnectSyncManager
 import com.health.openscale.ui.shared.SharedViewModel
+import com.health.openscale.ui.theme.clinicalColors
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.text.DateFormat
+import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 
@@ -88,10 +91,13 @@ fun HealthConnectSettingsScreen(
     sharedViewModel: SharedViewModel,
     viewModel: HealthConnectSettingsViewModel = hiltViewModel()
 ) {
-    val state by viewModel.state.collectAsState()
+    val state by viewModel.state.collectAsStateWithLifecycle()
     var fullHistory by rememberSaveable { mutableStateOf(state.settings.lastSyncAt == null) }
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
+    val colors = clinicalColors()
+
+    val solidNavyBg = if (colors.isDark) Color(0xFF0A4B78) else colors.brandNavy
 
     val permissionsLauncher = rememberLauncherForActivityResult(
         PermissionController.createRequestPermissionResultContract()
@@ -108,12 +114,11 @@ fun HealthConnectSettingsScreen(
         viewModel.refresh()
     }
 
-    val reader = remember { ClinicalHealthConnectReader(context) }
     var watchSleep by remember { mutableStateOf(ClinicalSleepSummary()) }
     var watchTemp by remember { mutableStateOf(ClinicalTempSummary()) }
     var watchHr by remember { mutableStateOf(ClinicalHeartRateSummary()) }
-    var watchHrv by remember { mutableStateOf(com.health.openscale.core.healthconnect.ClinicalHrvSummary()) }
-    var watchSpo2 by remember { mutableStateOf(com.health.openscale.core.healthconnect.ClinicalSpo2Summary()) }
+    var watchHrv by remember { mutableStateOf(ClinicalHrvSummary()) }
+    var watchSpo2 by remember { mutableStateOf(ClinicalSpo2Summary()) }
     var watchSteps by remember { mutableStateOf(ClinicalStepsSummary()) }
     var isReadingWatch by remember { mutableStateOf(false) }
 
@@ -121,8 +126,9 @@ fun HealthConnectSettingsScreen(
         coroutineScope.launch {
             isReadingWatch = true
             withContext(Dispatchers.IO) {
+                val reader = context.clinicalEntryPoint().clinicalHealthConnectReader()
                 val now = System.currentTimeMillis()
-                val cal = java.util.Calendar.getInstance().apply { add(java.util.Calendar.DAY_OF_YEAR, -7) }
+                val cal = Calendar.getInstance().apply { add(Calendar.DAY_OF_YEAR, -7) }
                 val start = cal.timeInMillis
                 val s = reader.readSleepSummary(start, now)
                 val t = reader.readBasalTempSummary(start, now)
@@ -168,7 +174,8 @@ fun HealthConnectSettingsScreen(
         // Main Activation Card
         Card(
             shape = RoundedCornerShape(16.dp),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
+            colors = CardDefaults.cardColors(containerColor = colors.softNeutralContainer),
+            border = BorderStroke(1.dp, colors.cardBorder)
         ) {
             Row(
                 modifier = Modifier
@@ -180,12 +187,13 @@ fun HealthConnectSettingsScreen(
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(
                         text = "Synchronisation Bidirectionnelle",
-                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                        color = colors.primaryText
                     )
                     Text(
                         text = connectionStatus(state.sdkStatus, state.hasPermissions, state.hasAnyPermission),
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = colors.secondaryText
                     )
                 }
                 Switch(
@@ -210,7 +218,10 @@ fun HealthConnectSettingsScreen(
                         onClick = { permissionsLauncher.launch(HealthConnectSyncManager.REQUIRED_PERMISSIONS) },
                         modifier = Modifier.weight(1.2f),
                         shape = RoundedCornerShape(10.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF00365B))
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = solidNavyBg,
+                            contentColor = Color.White
+                        )
                     ) {
                         Text("Tout autoriser (2 sens)", fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1)
                     }
@@ -220,7 +231,8 @@ fun HealthConnectSettingsScreen(
                         manageAccessLauncher.launch(Intent(HealthConnectClient.ACTION_HEALTH_CONNECT_SETTINGS))
                     },
                     modifier = Modifier.weight(1f),
-                    shape = RoundedCornerShape(10.dp)
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, colors.cardBorder)
                 ) {
                     Text("Gérer l'accès", fontSize = 12.sp, maxLines = 1)
                 }
@@ -232,8 +244,8 @@ fun HealthConnectSettingsScreen(
         // -------------------------------------------------------------------------
         Card(
             shape = RoundedCornerShape(14.dp),
-            colors = CardDefaults.cardColors(containerColor = Color.White),
-            border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFFE0E0E0))
+            colors = CardDefaults.cardColors(containerColor = colors.cardSurface),
+            border = BorderStroke(1.dp, colors.cardBorder)
         ) {
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(
@@ -244,49 +256,65 @@ fun HealthConnectSettingsScreen(
                         modifier = Modifier
                             .size(32.dp)
                             .clip(CircleShape)
-                            .background(Color(0xFFE3F2FD)),
+                            .background(colors.softBlueContainer),
                         contentAlignment = Alignment.Center
                     ) {
-                        Icon(Icons.Default.ArrowUpward, contentDescription = null, tint = Color(0xFF1976D2), modifier = Modifier.size(18.dp))
+                        Icon(
+                            Icons.Default.ArrowUpward,
+                            contentDescription = null,
+                            tint = colors.brandNavy,
+                            modifier = Modifier.size(18.dp)
+                        )
                     }
                     Column {
                         Text(
                             text = "FLUX 1 : ÉMISSION VERS HEALTH CONNECT",
                             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                            color = Color(0xFF1976D2)
+                            color = colors.brandNavy
                         )
                         Text(
                             text = "openScale ➔ Connexion Santé ➔ Samsung Health",
                             style = MaterialTheme.typography.bodySmall,
-                            color = Color.Gray
+                            color = colors.secondaryText
                         )
                     }
                 }
 
                 Surface(
                     shape = RoundedCornerShape(8.dp),
-                    color = Color(0xFFF9FAFB),
+                    color = colors.softNeutralContainer,
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text("• Données envoyées : Poids, Eau corporelle, Masse grasse, Masse osseuse, Masse musculaire, Métabolisme, Hydratation (Boissons)", fontSize = 11.sp, color = Color(0xFF37474F))
+                        Text(
+                            text = "• Données envoyées : Poids, Eau corporelle, Masse grasse, Masse osseuse, Masse musculaire, Métabolisme, Hydratation (Boissons)",
+                            fontSize = 11.sp,
+                            color = colors.primaryText
+                        )
                         Text(
                             text = "• Pesées synchronisées : ${state.counts.synced} | En attente : ${state.counts.pending} | Échecs : ${state.counts.failed}",
                             fontSize = 11.sp,
                             fontWeight = FontWeight.SemiBold,
-                            color = Color(0xFF263238)
+                            color = colors.primaryText
                         )
                         val lastSyncText = state.settings.lastSyncAt?.let {
                             DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT).format(Date(it))
                         } ?: "Jamais"
-                        Text("• Dernière synchro : $lastSyncText", fontSize = 11.sp, color = Color.Gray)
+                        Text(
+                            text = "• Dernière synchro : $lastSyncText",
+                            fontSize = 11.sp,
+                            color = colors.secondaryText
+                        )
                     }
                 }
 
                 if (state.settings.total > 0 && state.settings.progress < state.settings.total) {
                     LinearProgressIndicator(
                         progress = { state.settings.progress.toFloat() / state.settings.total.toFloat() },
-                        modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp))
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(6.dp)
+                            .clip(RoundedCornerShape(3.dp))
                     )
                 }
 
@@ -297,12 +325,16 @@ fun HealthConnectSettingsScreen(
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Checkbox(checked = fullHistory, onCheckedChange = { fullHistory = it })
-                        Text("Tout l'historique", fontSize = 12.sp)
+                        Text("Tout l'historique", fontSize = 12.sp, color = colors.primaryText)
                     }
                     Button(
                         onClick = { viewModel.syncNow(fullHistory) },
                         enabled = state.hasAnyPermission,
-                        shape = RoundedCornerShape(8.dp)
+                        shape = RoundedCornerShape(8.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = solidNavyBg,
+                            contentColor = Color.White
+                        )
                     ) {
                         Text("Envoyer les pesées", fontSize = 12.sp)
                     }
@@ -315,8 +347,8 @@ fun HealthConnectSettingsScreen(
         // -------------------------------------------------------------------------
         Card(
             shape = RoundedCornerShape(14.dp),
-            colors = CardDefaults.cardColors(containerColor = Color.White),
-            border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFF009DA8).copy(alpha = 0.4f))
+            colors = CardDefaults.cardColors(containerColor = colors.cardSurface),
+            border = BorderStroke(1.dp, colors.brandTeal.copy(alpha = 0.45f))
         ) {
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(
@@ -327,95 +359,115 @@ fun HealthConnectSettingsScreen(
                         modifier = Modifier
                             .size(32.dp)
                             .clip(CircleShape)
-                            .background(Color(0xFFE0F7FA)),
+                            .background(colors.softTealContainer),
                         contentAlignment = Alignment.Center
                     ) {
-                        Icon(Icons.Default.ArrowDownward, contentDescription = null, tint = Color(0xFF00838F), modifier = Modifier.size(18.dp))
+                        Icon(
+                            Icons.Default.ArrowDownward,
+                            contentDescription = null,
+                            tint = colors.brandTeal,
+                            modifier = Modifier.size(18.dp)
+                        )
                     }
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = "FLUX 2 : RÉCEPTION MONTRE CONNECTÉE",
                             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                            color = Color(0xFF00838F)
+                            color = colors.brandTeal
                         )
                         Text(
                             text = "Galaxy Watch 6 ➔ Samsung Health ➔ openScale",
                             style = MaterialTheme.typography.bodySmall,
-                            color = Color.Gray
+                            color = colors.secondaryText
                         )
                     }
                     OutlinedButton(
                         onClick = { loadWatchData() },
                         shape = RoundedCornerShape(8.dp),
-                        enabled = !isReadingWatch
+                        enabled = !isReadingWatch,
+                        border = BorderStroke(1.dp, colors.brandTeal.copy(alpha = 0.5f))
                     ) {
-                        Icon(Icons.Default.Refresh, contentDescription = "Actualiser", modifier = Modifier.size(14.dp))
+                        Icon(
+                            Icons.Default.Refresh,
+                            contentDescription = "Actualiser",
+                            tint = colors.brandTeal,
+                            modifier = Modifier.size(14.dp)
+                        )
                         Spacer(modifier = Modifier.width(4.dp))
-                        Text(if (isReadingWatch) "Lecture…" else "Lire", fontSize = 11.sp)
+                        Text(
+                            text = if (isReadingWatch) "Lecture…" else "Lire",
+                            fontSize = 11.sp,
+                            color = colors.brandTeal
+                        )
                     }
                 }
 
                 Surface(
                     shape = RoundedCornerShape(8.dp),
-                    color = Color(0xFFF0FDF4),
-                    border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFFBBF7D0)),
+                    color = colors.optimalBg,
+                    border = BorderStroke(1.dp, colors.optimalBorder),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text("Biomarqueurs récents reçus (derniers 7 jours) :", fontWeight = FontWeight.Bold, fontSize = 11.sp, color = Color(0xFF166534))
+                        Text(
+                            text = "Biomarqueurs récents reçus (derniers 7 jours) :",
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 11.sp,
+                            color = colors.optimalFg
+                        )
 
                         // Sommeil
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            Text("🌙 Sommeil nocturne :", fontSize = 11.sp, color = Color(0xFF37474F))
+                            Text("🌙 Sommeil nocturne :", fontSize = 11.sp, color = colors.primaryText)
                             Text(
                                 text = if (watchSleep.hasData) "${watchSleep.formattedAvgDuration} (${String.format(Locale.FRANCE, "%.1f", watchSleep.avgAwakeningsPerNight)} réveils)" else "En attente de synchro",
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.SemiBold,
-                                color = if (watchSleep.hasData) Color(0xFF1B5E20) else Color.Gray
+                                color = if (watchSleep.hasData) colors.optimalFg else colors.secondaryText
                             )
                         }
 
                         // Température cutanée basale
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            Text("🌡️ Température basale :", fontSize = 11.sp, color = Color(0xFF37474F))
+                            Text("🌡️ Température basale :", fontSize = 11.sp, color = colors.primaryText)
                             Text(
                                 text = if (watchTemp.hasData) "${String.format(Locale.FRANCE, "%.2f", watchTemp.avgTempCelsius)}°C ${if (watchTemp.highPhaseDetected) "(Phase lutéale)" else ""}" else "Capteur nocturne",
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.SemiBold,
-                                color = if (watchTemp.hasData) Color(0xFF1B5E20) else Color.Gray
+                                color = if (watchTemp.hasData) colors.optimalFg else colors.secondaryText
                             )
                         }
 
                         // Fréquence cardiaque & VFC
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            Text("❤️ FC & VFC (RMSSD) :", fontSize = 11.sp, color = Color(0xFF37474F))
+                            Text("❤️ FC & VFC (RMSSD) :", fontSize = 11.sp, color = colors.primaryText)
                             Text(
                                 text = if (watchHr.hasData) "${watchHr.avgRestingBpm} bpm ${if (watchHrv.hasData) "(VFC ${watchHrv.avgRmssdMs.toInt()} ms)" else ""}" else "Capteur actif",
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.SemiBold,
-                                color = if (watchHr.hasData) Color(0xFF1B5E20) else Color.Gray
+                                color = if (watchHr.hasData) colors.optimalFg else colors.secondaryText
                             )
                         }
 
                         // Oxygénation sanguine nocturne
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            Text("🫁 Oxygénation SpO2 :", fontSize = 11.sp, color = Color(0xFF37474F))
+                            Text("🫁 Oxygénation SpO2 :", fontSize = 11.sp, color = colors.primaryText)
                             Text(
                                 text = if (watchSpo2.hasData && watchSpo2.avgSpo2Percent > 0) "${String.format(Locale.FRANCE, "%.0f", watchSpo2.avgSpo2Percent)}% (Min: ${watchSpo2.minSpo2Percent.toInt()}%)" else "Capteur nocturne",
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.SemiBold,
-                                color = if (watchSpo2.hasData) Color(0xFF1B5E20) else Color.Gray
+                                color = if (watchSpo2.hasData) colors.optimalFg else colors.secondaryText
                             )
                         }
 
                         // Activité physique
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            Text("👟 Activité quotidienne :", fontSize = 11.sp, color = Color(0xFF37474F))
+                            Text("👟 Activité quotidienne :", fontSize = 11.sp, color = colors.primaryText)
                             Text(
                                 text = if (watchSteps.hasData) "${String.format(Locale.FRANCE, "%,d", watchSteps.avgDailySteps)} pas/j" else "Enregistré",
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.SemiBold,
-                                color = if (watchSteps.hasData) Color(0xFF1B5E20) else Color.Gray
+                                color = if (watchSteps.hasData) colors.optimalFg else colors.secondaryText
                             )
                         }
                     }
@@ -424,7 +476,7 @@ fun HealthConnectSettingsScreen(
                 Text(
                     text = "Ces biomarqueurs enrichissent automatiquement le Mode Consultation Praticien et le Bilan Médical PDF A4.",
                     style = MaterialTheme.typography.bodySmall,
-                    color = Color.Gray,
+                    color = colors.secondaryText,
                     fontSize = 11.sp
                 )
             }
@@ -435,8 +487,8 @@ fun HealthConnectSettingsScreen(
         // -------------------------------------------------------------------------
         Card(
             shape = RoundedCornerShape(14.dp),
-            colors = CardDefaults.cardColors(containerColor = Color.White),
-            border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFFE0E0E0))
+            colors = CardDefaults.cardColors(containerColor = colors.cardSurface),
+            border = BorderStroke(1.dp, colors.cardBorder)
         ) {
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(
@@ -447,34 +499,39 @@ fun HealthConnectSettingsScreen(
                         modifier = Modifier
                             .size(32.dp)
                             .clip(CircleShape)
-                            .background(Color(0xFFE8EAF6)),
+                            .background(colors.softBlueContainer),
                         contentAlignment = Alignment.Center
                     ) {
-                        Icon(Icons.Default.Watch, contentDescription = null, tint = Color(0xFF3F51B5), modifier = Modifier.size(18.dp))
+                        Icon(
+                            Icons.Default.Watch,
+                            contentDescription = null,
+                            tint = colors.brandNavy,
+                            modifier = Modifier.size(18.dp)
+                        )
                     }
                     Column {
                         Text(
                             text = "LIAISON SAMSUNG HEALTH & GALAXY WATCH 6",
                             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                            color = Color(0xFF3F51B5)
+                            color = colors.brandNavy
                         )
                         Text(
                             text = "Configuration du partage des données vers openScale",
                             style = MaterialTheme.typography.bodySmall,
-                            color = Color.Gray
+                            color = colors.secondaryText
                         )
                     }
                 }
 
                 Surface(
                     shape = RoundedCornerShape(8.dp),
-                    color = Color(0xFFF9FAFB),
+                    color = colors.softNeutralContainer,
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text("1. Ouvrez Samsung Health > Paramètres > Connexion Santé (Health Connect)", fontSize = 11.sp, color = Color(0xFF37474F))
-                        Text("2. Cochez « Tout autoriser » pour partager vos nuits et vos biomarqueurs", fontSize = 11.sp, color = Color(0xFF37474F))
-                        Text("3. openScale reçoit automatiquement votre sommeil, température et hydratation !", fontSize = 11.sp, color = Color(0xFF1B5E20), fontWeight = FontWeight.SemiBold)
+                        Text("1. Ouvrez Samsung Health > Paramètres > Connexion Santé (Health Connect)", fontSize = 11.sp, color = colors.primaryText)
+                        Text("2. Cochez « Tout autoriser » pour partager vos nuits et vos biomarqueurs", fontSize = 11.sp, color = colors.primaryText)
+                        Text("3. openScale reçoit automatiquement votre sommeil, température et hydratation !", fontSize = 11.sp, color = colors.optimalFg, fontWeight = FontWeight.SemiBold)
                     }
                 }
 
@@ -492,7 +549,10 @@ fun HealthConnectSettingsScreen(
                             }
                         },
                         shape = RoundedCornerShape(10.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF3F51B5)),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = solidNavyBg,
+                            contentColor = Color.White
+                        ),
                         modifier = Modifier.weight(1.2f)
                     ) {
                         Text("Ouvrir Samsung Health", fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1)
@@ -503,6 +563,7 @@ fun HealthConnectSettingsScreen(
                             manageAccessLauncher.launch(Intent(HealthConnectClient.ACTION_HEALTH_CONNECT_SETTINGS))
                         },
                         shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, colors.cardBorder),
                         modifier = Modifier.weight(1f)
                     ) {
                         Text("Connexion Santé", fontSize = 11.sp, maxLines = 1)

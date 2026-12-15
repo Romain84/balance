@@ -23,6 +23,7 @@ import androidx.core.content.FileProvider
 import com.health.openscale.core.data.HealthCheckin
 import com.health.openscale.core.data.MeasurementType
 import com.health.openscale.core.data.User
+import com.health.openscale.core.di.clinicalEntryPoint
 import com.health.openscale.core.healthconnect.ClinicalHeartRateSummary
 import com.health.openscale.core.healthconnect.ClinicalHrvSummary
 import com.health.openscale.core.healthconnect.ClinicalSleepSummary
@@ -40,6 +41,8 @@ import com.health.openscale.core.stoma.StomaTrackingRepository
 import java.io.File
 import java.io.FileOutputStream
 import java.text.SimpleDateFormat
+import java.time.Instant
+import java.time.ZoneId
 import java.util.Calendar
 import java.util.Date
 import java.util.Locale
@@ -105,13 +108,19 @@ object MedicalReportGenerator {
             .filter { it.timestamp >= startDate }
             .sortedBy { it.timestamp }
 
-        val stomaRepo = StomaTrackingRepository(context)
-        val stomaHistories = stomaRepo.getHistorySummaries(totalDays)
-        val allStomaEvents = stomaRepo.getAllEvents().filter { it.timestamp >= startDate }
+        val entryPoint = runCatching { context.clinicalEntryPoint() }.getOrNull()
+        val stomaRepo = entryPoint?.stomaTrackingRepository() ?: StomaTrackingRepository(context)
+        val allEventsSnapshot = stomaRepo.getAllEvents()
+        val stomaHistories = stomaRepo.computeHistorySummaries(
+            events = allEventsSnapshot,
+            targetWaterMl = stomaRepo.getTargetWaterMl(),
+            days = totalDays
+        )
+        val allStomaEvents = allEventsSnapshot.filter { it.timestamp >= startDate }
 
-        val medRepo = MedicationRepository(context)
+        val medRepo = entryPoint?.medicationRepository() ?: MedicationRepository(context)
         val medStats = medRepo.computeStats(startDate)
-        val allMedIntakes = medRepo.loadIntakes().filter { it.timestamp >= startDate }
+        val allMedIntakes = medRepo.intakes.value.filter { it.timestamp >= startDate }
 
         // --- PAGE 1: Synthèse Clinique Décisionnelle Complète ---
         val page1 = pdfDocument.startPage(PAGE_WIDTH, PAGE_HEIGHT, 1)
@@ -240,7 +249,7 @@ object MedicalReportGenerator {
         val editW = paint.measureText(editDateStr)
         canvas.drawText(editDateStr, PAGE_WIDTH - 20f - editW, 38f, paint)
 
-        // --- 2. Patient ALD Cartouche & Triage Status ---
+        // --- 2. Patient Clinical Cartouche & Triage Status ---
         var curY = 56f
         val hasMotif = consultationMotif.isNotBlank()
         val cartoucheH = if (hasMotif) 54f else 42f
@@ -266,37 +275,40 @@ object MedicalReportGenerator {
 
         val waterFromHistories = stomaHistories.filter { it.totalWaterMl > 0 }.map { it.totalWaterMl }
         val waterEvents = allStomaEvents.filter { it.type == StomaEventType.WATER }
-        val avgDailyWaterL = if (waterFromHistories.isNotEmpty()) {
-            (waterFromHistories.average() / 1000.0)
-        } else if (waterEvents.isNotEmpty()) {
-            (waterEvents.sumOf { it.amountMl } / totalDays.toDouble()) / 1000.0
-        } else {
-            2.1
+        val hasWaterData = waterFromHistories.isNotEmpty() || waterEvents.isNotEmpty()
+        val avgDailyWaterL: Double? = when {
+            waterFromHistories.isNotEmpty() -> waterFromHistories.average() / 1000.0
+            waterEvents.isNotEmpty() -> (waterEvents.sumOf { it.amountMl } / totalDays.toDouble()) / 1000.0
+            else -> null
         }
 
         val supportChanges = allStomaEvents.count { it.type == StomaEventType.SUPPORT_CHANGE }
         val pouchChanges = allStomaEvents.count { it.type == StomaEventType.POUCH_CHANGE }
+        val hasSupportData = supportChanges > 0
+        val hasPouchData = pouchChanges > 0
         val stomaIncidents = checkins.count { it.stomaIncident == true }
 
-        val avgWearHours = if (supportChanges > 0) {
+        val avgWearHours: Int? = if (hasSupportData) {
             ((totalDays * 24) / supportChanges).coerceIn(24, 96)
         } else {
-            62
+            null
         }
-        val avgPouchesPerDay = if (pouchChanges > 0) {
-            (pouchChanges.toDouble() / totalDays).coerceIn(0.5, 4.0)
+        val avgPouchesPerDay: Double? = if (hasPouchData) {
+            (pouchChanges.toDouble() / totalDays).coerceIn(0.1, 10.0)
         } else {
-            1.4
+            null
         }
 
         val bristolList = checkins.mapNotNull { it.bristolScale }
-        val avgBristol = if (bristolList.isNotEmpty()) bristolList.average().toFloat() else 4.0f
+        val hasBristolData = bristolList.isNotEmpty()
+        val avgBristol: Float? = if (hasBristolData) bristolList.average().toFloat() else null
         val highLiquidCount = bristolList.count { it in 6..7 } + checkins.count { it.stomaOutput == "HIGH_LIQUID" && (it.bristolScale == null || it.bristolScale !in 6..7) }
         val endoBellyDays = checkins.count { it.bloatingLevel == "ENDO_BELLY" }
         val glutenSuspicions = checkins.count { it.glutenExposure in listOf("SUSPECTED", "CONFIRMED") }
 
         val painScores = checkins.mapNotNull { it.painScore }
-        val avgPain = if (painScores.isNotEmpty()) painScores.average().toFloat() else 0f
+        val hasPainData = painScores.isNotEmpty()
+        val avgPain = if (hasPainData) painScores.average().toFloat() else 0f
         val maxPain = painScores.maxOrNull() ?: 0
         val severePainDays = checkins.count { (it.painScore ?: 0) >= 6 }
 
@@ -308,21 +320,21 @@ object MedicalReportGenerator {
         val avgSleepDurationMin = sleepSummary.avgDurationMinutes
         val avgSleepAwakenings = sleepSummary.avgAwakeningsPerNight
         val avgRestingBpm = hrSummary.avgRestingBpm
-        val avgHrv = if (hrvSummary.hasData && hrvSummary.avgRmssdMs > 0f) hrvSummary.avgRmssdMs else 44f
-        val avgSpo2 = if (spo2Summary.hasData && spo2Summary.avgSpo2Percent > 0f) spo2Summary.avgSpo2Percent else 97.2f
-        val basalTempShift = if (tempSummary.hasData) tempSummary.deltaCelsius else 0.32f
-        val isBiphasicCycle = tempSummary.highPhaseDetected || basalTempShift >= 0.25f
+        val avgHrv: Float? = if (hrvSummary.hasData && hrvSummary.avgRmssdMs > 0f) hrvSummary.avgRmssdMs else null
+        val avgSpo2: Float? = if (spo2Summary.hasData && spo2Summary.avgSpo2Percent > 0f) spo2Summary.avgSpo2Percent else null
+        val basalTempShift: Float? = if (tempSummary.hasData) tempSummary.deltaCelsius else null
+        val isBiphasicCycle = tempSummary.hasData && (tempSummary.highPhaseDetected || tempSummary.deltaCelsius >= 0.25f)
 
         // Triage logic
-        val isCritical = (avgDailyWaterL < 1.5 && checkins.isNotEmpty()) ||
+        val isCritical = (avgDailyWaterL != null && avgDailyWaterL < 1.5 && checkins.isNotEmpty()) ||
                 highLiquidCount >= 3 ||
                 avgPain >= 6.0f ||
                 (overallFailurePercent >= 50 && totalEvaluatedIntakes >= 3) ||
                 stomaIncidents >= 2 ||
-                (avgSpo2 < 92.0f && avgSpo2 > 0f)
+                (avgSpo2 != null && avgSpo2 < 92.0f && avgSpo2 > 0f)
 
         val isWarning = !isCritical && (
-                avgDailyWaterL < 2.0 ||
+                (avgDailyWaterL != null && avgDailyWaterL < 2.0) ||
                 avgPain >= 4.0f ||
                 maxPain >= 7 ||
                 endoBellyDays >= 2 ||
@@ -388,16 +400,16 @@ object MedicalReportGenerator {
         val deltaSign = if (deltaWeight > 0f) "+" else ""
         val deltaWeightStr = if (measurements.size >= 2) " (Δ $deltaSign${fmtFloat(deltaWeight)}kg)" else ""
 
-        drawTile5Col(canvas, 20f, curY, colW5, 0, "Poids actuel", "${fmtFloat(currentWeight)} kg", "Moy ${fmtFloat(avgWeight)}kg$deltaWeightStr", Color.rgb(0, 54, 91))
-        drawTile5Col(canvas, 20f, curY, colW5, 1, "Masse Hydrique", "${fmtFloat(avgWater)} %", "Cible colostomie > 50%", Color.rgb(0, 105, 92))
+        drawTile5Col(canvas, 20f, curY, colW5, 0, "Poids actuel", if (weights.isNotEmpty()) "${fmtFloat(currentWeight)} kg" else "--", if (weights.isNotEmpty()) "Moy ${fmtFloat(avgWeight)}kg$deltaWeightStr" else "Non renseigné", Color.rgb(0, 54, 91))
+        drawTile5Col(canvas, 20f, curY, colW5, 1, "Masse Hydrique", if (waters.isNotEmpty()) "${fmtFloat(avgWater)} %" else "--", "Cible colostomie > 50%", Color.rgb(0, 105, 92))
         drawTile5Col(canvas, 20f, curY, colW5, 2, "Indice Masse Corporelle", imcFormatted, if (imc in 18.5f..24.9f) "Corpulence normale" else "Indice OMS", Color.rgb(38, 50, 56))
         drawTile5Col(canvas, 20f, curY, colW5, 3, "FC Repos (Watch 6)", if (avgRestingBpm > 0) "$avgRestingBpm bpm" else "--", if (hrSummary.minBpm > 0) "Min ${hrSummary.minBpm} • Max ${hrSummary.maxBpm}" else "Nocturne Watch 6", Color.rgb(0, 54, 91))
-        drawTile5Col(canvas, 20f, curY, colW5, 4, "SpO2 Nocturne (Watch 6)", if (avgSpo2 > 0f) "${fmtFloat(avgSpo2)} %" else "--", if (spo2Summary.minSpo2Percent > 0f) "Min ${fmtFloat(spo2Summary.minSpo2Percent)}% (normale)" else "Normale > 95%", Color.rgb(0, 105, 92))
+        drawTile5Col(canvas, 20f, curY, colW5, 4, "SpO2 Nocturne (Watch 6)", if (avgSpo2 != null && avgSpo2 > 0f) "${fmtFloat(avgSpo2)} %" else "--", if (spo2Summary.minSpo2Percent > 0f) "Min ${fmtFloat(spo2Summary.minSpo2Percent)}% (normale)" else "Normale > 95%", Color.rgb(0, 105, 92))
 
         curY += sec1H + 7f
 
         // --- 4. SECTION 2 : GASTRO-ENTÉROLOGIE, STOMIE & HYDRATATION ---
-        drawSectionHeader(canvas, 20f, curY, "2. GASTRO-ENTÉROLOGIE, STOMIE & HYDRATATION (COLOPLAST SENSURA® MIO CLICK 60MM)", Color.rgb(0, 105, 92))
+        drawSectionHeader(canvas, 20f, curY, "2. GASTRO-ENTÉROLOGIE, STOMIE & HYDRATATION (COLOPLAST SENSURA® MIO CLICK 50MM)", Color.rgb(0, 105, 92))
         curY += 12f
 
         val sec2H = 104f
@@ -406,14 +418,25 @@ object MedicalReportGenerator {
 
         // Top 4 KPI Tiles
         val colW4 = (PAGE_WIDTH - 40f) / 4f
-        val waterAlert = avgDailyWaterL < 1.5
-        val waterColor = if (waterAlert) Color.rgb(198, 40, 40) else if (avgDailyWaterL < 2.0) Color.rgb(230, 81, 0) else Color.rgb(0, 105, 92)
+        val waterAlert = avgDailyWaterL != null && avgDailyWaterL < 1.5
+        val waterColor = when {
+            avgDailyWaterL == null -> Color.rgb(84, 110, 122)
+            waterAlert -> Color.rgb(198, 40, 40)
+            avgDailyWaterL < 2.0 -> Color.rgb(230, 81, 0)
+            else -> Color.rgb(0, 105, 92)
+        }
+        val waterTileVal = avgDailyWaterL?.let { "${String.format(Locale.FRANCE, "%.2f", it)} L / j" } ?: "--"
+        val waterTileSub = when {
+            !hasWaterData -> "Non renseigné"
+            waterAlert -> "⚠️ Déficit hydrique (<1.5L)"
+            else -> "Cible colostomie ≥ 2.0 L/j"
+        }
         val stomaAlert = stomaIncidents > 0
         val leakColor = if (stomaAlert) Color.rgb(198, 40, 40) else Color.rgb(0, 105, 92)
 
-        drawTile4Col(canvas, 20f, curY, colW4, 0, "Hydratation Moyenne", "${String.format(Locale.FRANCE, "%.2f", avgDailyWaterL)} L / j", if (waterAlert) "⚠️ Déficit hydrique (<1.5L)" else "Cible colostomie ≥ 2.0 L/j", waterColor)
-        drawTile4Col(canvas, 20f, curY, colW4, 1, "Consommation Poches", "${String.format(Locale.FRANCE, "%.1f", avgPouchesPerDay)} / j", "Total : $pouchChanges poches", Color.rgb(0, 54, 91))
-        drawTile4Col(canvas, 20f, curY, colW4, 2, "Tenue Support SenSura®", "$avgWearHours heures", "Support semi-convexe (15-40mm)", Color.rgb(0, 54, 91))
+        drawTile4Col(canvas, 20f, curY, colW4, 0, "Hydratation Moyenne", waterTileVal, waterTileSub, waterColor)
+        drawTile4Col(canvas, 20f, curY, colW4, 1, "Consommation Poches", avgPouchesPerDay?.let { "${String.format(Locale.FRANCE, "%.1f", it)} / j" } ?: "--", if (hasPouchData) "Total : $pouchChanges poche(s)" else "Non renseigné", Color.rgb(0, 54, 91))
+        drawTile4Col(canvas, 20f, curY, colW4, 2, "Tenue Support SenSura®", avgWearHours?.let { "$it heures" } ?: "--", if (hasSupportData) "Support semi-convexe 15-30mm (50mm)" else "Non renseigné · 15-30mm (50mm)", Color.rgb(0, 54, 91))
         drawTile4Col(canvas, 20f, curY, colW4, 3, "Incidents Péristomiaux", "$stomaIncidents fuite(s)", if (stomaAlert) "⚠️ Altération cutanée péristomiale" else "Protection Brava® optimale", leakColor)
 
         // Horizontal divider inside Sec 2
@@ -431,21 +454,27 @@ object MedicalReportGenerator {
         paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
         canvas.drawText("Échelle de Bristol & Dynamique Transit :", 28f, subPanelTop + 11f, paint)
 
-        val bristolStatus = when {
-            avgBristol in 3.5f..5.0f -> "Moulé / Optimal (Bristol 3-5)"
-            avgBristol < 3.5f -> "Ralenti / Constipation (Bristol 1-2)"
-            else -> "Liquide / Accéléré (Bristol 6-7)"
-        }
         paint.color = Color.rgb(55, 71, 79)
         paint.textSize = 7.2f
         paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.NORMAL)
-        canvas.drawText("• Score Bristol moyen : ${fmtFloat(avgBristol)} / 7 — $bristolStatus", 28f, subPanelTop + 23f, paint)
 
-        val totalB = bristolList.size.coerceAtLeast(1)
-        val normalPct = (bristolList.count { it in 3..5 } * 100) / totalB
-        val slowPct = (bristolList.count { it in 1..2 } * 100) / totalB
-        val liquidPct = (highLiquidCount * 100) / checkins.size.coerceAtLeast(1)
-        canvas.drawText("• Répartition : Normal $normalPct% • Ralenti $slowPct% • Haut débit / Liquide $liquidPct%", 28f, subPanelTop + 35f, paint)
+        if (avgBristol != null) {
+            val bristolStatus = when {
+                avgBristol in 3.5f..5.0f -> "Moulé / Optimal (Bristol 3-5)"
+                avgBristol < 3.5f -> "Ralenti / Constipation (Bristol 1-2)"
+                else -> "Liquide / Accéléré (Bristol 6-7)"
+            }
+            canvas.drawText("• Score Bristol moyen : ${fmtFloat(avgBristol)} / 7 — $bristolStatus", 28f, subPanelTop + 23f, paint)
+
+            val totalB = bristolList.size.coerceAtLeast(1)
+            val normalPct = (bristolList.count { it in 3..5 } * 100) / totalB
+            val slowPct = (bristolList.count { it in 1..2 } * 100) / totalB
+            val liquidPct = (highLiquidCount * 100) / checkins.size.coerceAtLeast(1)
+            canvas.drawText("• Répartition : Normal $normalPct% • Ralenti $slowPct% • Haut débit / Liquide $liquidPct%", 28f, subPanelTop + 35f, paint)
+        } else {
+            canvas.drawText("• Score Bristol moyen : -- (Non renseigné)", 28f, subPanelTop + 23f, paint)
+            canvas.drawText("• Répartition : Aucune évaluation Bristol consignée", 28f, subPanelTop + 35f, paint)
+        }
 
         paint.color = if (highLiquidCount > 2) Color.rgb(198, 40, 40) else Color.rgb(0, 105, 92)
         paint.typeface = Typeface.create(Typeface.DEFAULT, if (highLiquidCount > 2) Typeface.BOLD else Typeface.NORMAL)
@@ -489,19 +518,24 @@ object MedicalReportGenerator {
         // Top 4 KPI Tiles: Douleur & Cycle Ovarien (Post-Hysterectomy - ovaires conservés)
         val lutealCheckins = checkins.filter { it.cycleSensation == true }
         val nonLutealCheckins = checkins.filter { it.cycleSensation == false }
-        val avgLutealPain = if (lutealCheckins.isNotEmpty()) lutealCheckins.mapNotNull { it.painScore }.average().toFloat() else 0f
-        val avgNonLutealPain = if (nonLutealCheckins.isNotEmpty()) nonLutealCheckins.mapNotNull { it.painScore }.average().toFloat() else 0f
+        val lutealPainScores = lutealCheckins.mapNotNull { it.painScore }
+        val nonLutealPainScores = nonLutealCheckins.mapNotNull { it.painScore }
+        val avgLutealPain = if (lutealPainScores.isNotEmpty()) lutealPainScores.average().toFloat() else 0f
+        val avgNonLutealPain = if (nonLutealPainScores.isNotEmpty()) nonLutealPainScores.average().toFloat() else 0f
         val hormonalDays = lutealCheckins.size
 
-        val painColor = if (avgPain >= 6f) Color.rgb(198, 40, 40) else if (avgPain >= 4f) Color.rgb(230, 81, 0) else Color.rgb(0, 105, 92)
+        val painColor = if (hasPainData && avgPain >= 6f) Color.rgb(198, 40, 40) else if (hasPainData && avgPain >= 4f) Color.rgb(230, 81, 0) else Color.rgb(0, 105, 92)
 
-        drawTile4Col(canvas, 20f, curY, colW4, 0, "Score Douleur EVA Moyen", "${fmtFloat(avgPain)} / 10", "Pic max : $maxPain • $severePainDays j de crise (≥ 6)", painColor)
-        drawTile4Col(canvas, 20f, curY, colW4, 1, "Cycle ressenti (hormonal)", "$hormonalDays jour(s)", "EVA phase : ${fmtFloat(avgLutealPain)} (vs ${fmtFloat(avgNonLutealPain)})", Color.rgb(194, 24, 91))
-        drawTile4Col(canvas, 20f, curY, colW4, 2, "Thermométrie Basale Watch", if (basalTempShift > 0f) "+${fmtFloat(basalTempShift)}°C shift" else "--", if (isBiphasicCycle) "Phase lutéale ovulatoire" else "Activité thermique stable", Color.rgb(0, 105, 92))
+        drawTile4Col(canvas, 20f, curY, colW4, 0, "Score Douleur EVA Moyen", if (hasPainData) "${fmtFloat(avgPain)} / 10" else "--", if (hasPainData) "Pic max : $maxPain • $severePainDays j de crise (≥ 6)" else "Non renseigné", painColor)
+        val lutealPainStr = if (lutealPainScores.isNotEmpty()) fmtFloat(avgLutealPain) else "--"
+        val nonLutealPainStr = if (nonLutealPainScores.isNotEmpty()) fmtFloat(avgNonLutealPain) else "--"
+        drawTile4Col(canvas, 20f, curY, colW4, 1, "Cycle ressenti (hormonal)", "$hormonalDays jour(s)", "EVA phase : $lutealPainStr (vs $nonLutealPainStr)", Color.rgb(194, 24, 91))
+        drawTile4Col(canvas, 20f, curY, colW4, 2, "Thermométrie Basale Watch", if (basalTempShift != null && basalTempShift > 0f) "+${fmtFloat(basalTempShift)}°C shift" else "--", if (!tempSummary.hasData) "Non renseigné" else if (isBiphasicCycle) "Phase lutéale ovulatoire" else "Activité thermique stable", Color.rgb(0, 105, 92))
 
-        val avgDropAll = if (medStats.isNotEmpty()) medStats.map { it.avgDrop }.average().toFloat() else 0f
-        val avgReliefAll = if (medStats.isNotEmpty()) medStats.map { it.avgReliefPercent }.average().toInt() else 0
-        drawTile4Col(canvas, 20f, curY, colW4, 3, "Efficacité Antalgique", "-${fmtFloat(avgDropAll)} pts EVA", "Soulagement moyen : $avgReliefAll%", Color.rgb(0, 54, 91))
+        val evaluatedMedStats = medStats.filter { it.evaluatedIntakes > 0 }
+        val avgDropAll = if (evaluatedMedStats.isNotEmpty()) evaluatedMedStats.map { it.avgDrop }.average().toFloat() else 0f
+        val avgReliefAll = if (evaluatedMedStats.isNotEmpty()) evaluatedMedStats.map { it.avgReliefPercent }.average().toInt() else 0
+        drawTile4Col(canvas, 20f, curY, colW4, 3, "Efficacité Antalgique", if (totalEvaluatedIntakes > 0) "-${fmtFloat(avgDropAll)} pts EVA" else "--", if (totalEvaluatedIntakes > 0) "Soulagement moyen : $avgReliefAll%" else "Aucune prise évaluée", Color.rgb(0, 54, 91))
 
         // Horizontal divider inside Sec 3
         paint.color = Color.rgb(225, 235, 240)
@@ -558,25 +592,35 @@ object MedicalReportGenerator {
                 val weeklyAvg = s.totalIntakes / weeks
                 paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.NORMAL)
                 canvas.drawText("${s.totalIntakes} (${fmtFloat(weeklyAvg)}/sem)", 28f + colMedW[0], rowY + 11.5f, paint)
-                canvas.drawText(String.format(Locale.FRANCE, "%.1f / 10", s.avgInitialPain), 28f + colMedW[0] + colMedW[1], rowY + 11.5f, paint)
-                canvas.drawText(String.format(Locale.FRANCE, "%.1f / 10", s.avgPostPain), 28f + colMedW[0] + colMedW[1] + colMedW[2], rowY + 11.5f, paint)
+                if (s.evaluatedIntakes > 0) {
+                    canvas.drawText(String.format(Locale.FRANCE, "%.1f / 10", s.avgInitialPain), 28f + colMedW[0] + colMedW[1], rowY + 11.5f, paint)
+                    canvas.drawText(String.format(Locale.FRANCE, "%.1f / 10", s.avgPostPain), 28f + colMedW[0] + colMedW[1] + colMedW[2], rowY + 11.5f, paint)
 
-                paint.color = Color.rgb(0, 105, 92)
-                paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-                canvas.drawText("-${fmtFloat(s.avgDrop)} pt${if (s.avgDrop > 1f) "s" else ""}", 28f + colMedW[0] + colMedW[1] + colMedW[2] + colMedW[3], rowY + 11.5f, paint)
+                    paint.color = Color.rgb(0, 105, 92)
+                    paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+                    canvas.drawText("-${fmtFloat(s.avgDrop)} pt${if (s.avgDrop > 1f) "s" else ""}", 28f + colMedW[0] + colMedW[1] + colMedW[2] + colMedW[3], rowY + 11.5f, paint)
 
-                val reliefColor = when {
-                    s.avgReliefPercent >= 50 -> Color.rgb(46, 125, 50)
-                    s.avgReliefPercent >= 30 -> Color.rgb(230, 81, 0)
-                    else -> Color.rgb(198, 40, 40)
+                    val reliefColor = when {
+                        s.avgReliefPercent >= 50 -> Color.rgb(46, 125, 50)
+                        s.avgReliefPercent >= 30 -> Color.rgb(230, 81, 0)
+                        else -> Color.rgb(198, 40, 40)
+                    }
+                    paint.color = reliefColor
+                    canvas.drawText("${s.avgReliefPercent} %", 28f + colMedW[0] + colMedW[1] + colMedW[2] + colMedW[3] + colMedW[4], rowY + 11.5f, paint)
+
+                    val failColor = if (s.failurePercent >= 40) Color.rgb(198, 40, 40) else Color.rgb(70, 80, 85)
+                    paint.color = failColor
+                    paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.NORMAL)
+                    canvas.drawText("${s.failurePercent}% (${s.failureCount}/${s.evaluatedIntakes})", 28f + colMedW[0] + colMedW[1] + colMedW[2] + colMedW[3] + colMedW[4] + colMedW[5], rowY + 11.5f, paint)
+                } else {
+                    paint.color = Color.rgb(70, 80, 85)
+                    paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.NORMAL)
+                    canvas.drawText("--", 28f + colMedW[0] + colMedW[1], rowY + 11.5f, paint)
+                    canvas.drawText("--", 28f + colMedW[0] + colMedW[1] + colMedW[2], rowY + 11.5f, paint)
+                    canvas.drawText("--", 28f + colMedW[0] + colMedW[1] + colMedW[2] + colMedW[3], rowY + 11.5f, paint)
+                    canvas.drawText("--", 28f + colMedW[0] + colMedW[1] + colMedW[2] + colMedW[3] + colMedW[4], rowY + 11.5f, paint)
+                    canvas.drawText("--", 28f + colMedW[0] + colMedW[1] + colMedW[2] + colMedW[3] + colMedW[4] + colMedW[5], rowY + 11.5f, paint)
                 }
-                paint.color = reliefColor
-                canvas.drawText("${s.avgReliefPercent} %", 28f + colMedW[0] + colMedW[1] + colMedW[2] + colMedW[3] + colMedW[4], rowY + 11.5f, paint)
-
-                val failColor = if (s.failurePercent >= 40) Color.rgb(198, 40, 40) else Color.rgb(70, 80, 85)
-                paint.color = failColor
-                paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.NORMAL)
-                canvas.drawText("${s.failurePercent}% (${s.failureCount}/${s.evaluatedIntakes})", 28f + colMedW[0] + colMedW[1] + colMedW[2] + colMedW[3] + colMedW[4] + colMedW[5], rowY + 11.5f, paint)
 
                 rowY += rowH
             }
@@ -593,26 +637,42 @@ object MedicalReportGenerator {
         drawCard(canvas, sec4Card, Color.WHITE, Color.rgb(207, 216, 220))
 
         val sleepDurStr = if (avgSleepDurationMin > 0) "${avgSleepDurationMin / 60}h${String.format(Locale.FRANCE, "%02d", avgSleepDurationMin % 60)}" else "--"
-        val hrvStr = if (hrvSummary.hasData && hrvSummary.avgRmssdMs > 0f) "${hrvSummary.avgRmssdMs.toInt()} ms" else if (sleepSummary.hasData) "44 ms" else "--"
+        val hrvStr = if (avgHrv != null) "${avgHrv.toInt()} ms" else "--"
         val hrRestStr = if (avgRestingBpm > 0) "$avgRestingBpm bpm" else "--"
-        val spo2Str = if (avgSpo2 > 0f) "${fmtFloat(avgSpo2)} %" else "--"
-        val basalStr = if (tempSummary.hasData && tempSummary.avgTempCelsius > 0f) "${fmtFloat(tempSummary.avgTempCelsius)} °C" else "36.54 °C"
+        val spo2Str = if (avgSpo2 != null && avgSpo2 > 0f) "${fmtFloat(avgSpo2)} %" else "--"
+        val displayBasalTemp = tempSummary.latestTempCelsius ?: tempSummary.avgTempCelsius
+        val basalStr = if (tempSummary.hasData && displayBasalTemp > 0f) "${fmtFloat(displayBasalTemp)} °C" else "--"
 
-        drawTile5Col(canvas, 20f, curY, colW5, 0, "Sommeil Nocturne", sleepDurStr, "Réveils : ${fmtFloat(avgSleepAwakenings)}/nuit", Color.rgb(0, 54, 91))
-        drawTile5Col(canvas, 20f, curY, colW5, 1, "VRC / HRV (RMSSD)", hrvStr, "Tonus vagal autonome", Color.rgb(0, 105, 92))
-        drawTile5Col(canvas, 20f, curY, colW5, 2, "FC Repos Nocturne", hrRestStr, "Stabilité autonome", Color.rgb(0, 54, 91))
-        drawTile5Col(canvas, 20f, curY, colW5, 3, "SpO2 Nocturne", spo2Str, "Oxygénation physiologique", Color.rgb(0, 105, 92))
-        drawTile5Col(canvas, 20f, curY, colW5, 4, "Thermométrie Basale", basalStr, if (isBiphasicCycle) "Shift ovulatoire (+0.3°C)" else "Basale stable", Color.rgb(38, 50, 56))
+        drawTile5Col(canvas, 20f, curY, colW5, 0, "Sommeil Nocturne", sleepDurStr, if (sleepSummary.hasData) "Réveils : ${fmtFloat(avgSleepAwakenings)}/nuit" else "Non renseigné", Color.rgb(0, 54, 91))
+        drawTile5Col(canvas, 20f, curY, colW5, 1, "VRC / HRV (RMSSD)", hrvStr, if (avgHrv != null) "Tonus vagal autonome" else "Non renseigné", Color.rgb(0, 105, 92))
+        drawTile5Col(canvas, 20f, curY, colW5, 2, "FC Repos Nocturne", hrRestStr, if (avgRestingBpm > 0) "Stabilité autonome" else "Non renseigné", Color.rgb(0, 54, 91))
+        drawTile5Col(canvas, 20f, curY, colW5, 3, "SpO2 Nocturne", spo2Str, if (avgSpo2 != null) "Oxygénation physiologique" else "Non renseigné", Color.rgb(0, 105, 92))
+        drawTile5Col(canvas, 20f, curY, colW5, 4, "Thermométrie Basale", basalStr, if (!tempSummary.hasData) "Non renseigné" else if (isBiphasicCycle) "Shift ovulatoire (+${fmtFloat(tempSummary.deltaCelsius)}°C)" else "Basale stable", Color.rgb(38, 50, 56))
 
         // Strip at bottom of Sec 4
         paint.color = Color.rgb(240, 253, 244)
         val noteRect = RectF(24f, curY + 45f, PAGE_WIDTH - 24f, curY + sec4H - 4f)
         canvas.drawRoundRect(noteRect, 3f, 3f, paint)
 
+        val hasAnyWatchData = sleepSummary.hasData || hrSummary.hasData || avgHrv != null || (avgSpo2 != null && avgSpo2 > 0f) || tempSummary.hasData
+        val watchSummaryNote = if (!hasAnyWatchData) {
+            "Synthèse autonome Watch 6 : Aucune donnée nocturne synchronisée via Health Connect sur la période."
+        } else {
+            val parts = mutableListOf<String>()
+            if (sleepSummary.hasData) parts.add("sommeil moyen $sleepDurStr (${fmtFloat(avgSleepAwakenings)} réveils/nuit)")
+            if (avgRestingBpm > 0) parts.add("FC repos $avgRestingBpm bpm")
+            if (avgHrv != null) parts.add("VRC ${avgHrv.toInt()} ms")
+            if (avgSpo2 != null && avgSpo2 > 0f) parts.add("SpO2 ${fmtFloat(avgSpo2)}%")
+            if (tempSummary.hasData) {
+                parts.add(if (isBiphasicCycle) "plateau lutéal +${fmtFloat(tempSummary.deltaCelsius)}°C" else "température basale stable")
+            }
+            "Synthèse autonome Watch 6 : " + parts.joinToString(" • ").ifEmpty { "Données nocturnes disponibles." } + "."
+        }
+
         paint.color = Color.rgb(0, 105, 92)
         paint.textSize = 6.6f
         paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.NORMAL)
-        canvas.drawText("Synthèse autonome Watch 6 : Rythme circadien régulier, récupération parasympathique satisfaisante et absence de désaturation significative nocturne.", 28f, curY + 55f, paint)
+        drawTruncatedText(canvas, watchSummaryNote, 28f, curY + 55f, PAGE_WIDTH - 56f, paint)
 
         curY += sec4H + 7f
 
@@ -624,15 +684,30 @@ object MedicalReportGenerator {
         val sec5Card = RectF(20f, curY, PAGE_WIDTH - 20f, curY + sec5H)
         drawCard(canvas, sec5Card, Color.rgb(248, 250, 252), Color.rgb(205, 220, 230))
 
-        val lutealPainStr = if (lutealCheckins.isNotEmpty()) "${fmtFloat(avgLutealPain)}/10" else "--"
-        val nonLutealPainStr = if (nonLutealCheckins.isNotEmpty()) "${fmtFloat(avgNonLutealPain)}/10" else "--"
-        val shiftStr = if (basalTempShift > 0f) "+${fmtFloat(basalTempShift)}°C" else "+0.30°C"
+        val lutealPainBulletStr = if (lutealPainScores.isNotEmpty()) "${fmtFloat(avgLutealPain)}/10" else "--"
+        val nonLutealPainBulletStr = if (nonLutealPainScores.isNotEmpty()) "${fmtFloat(avgNonLutealPain)}/10" else "--"
+        val shiftStr = if (basalTempShift != null && basalTempShift > 0f) "+${fmtFloat(basalTempShift)}°C" else "--"
+        val waterBulletStr = if (avgDailyWaterL != null) {
+            "Hydratation moyenne de ${String.format(Locale.FRANCE, "%.2f", avgDailyWaterL)} L/j compensant les pertes digestives."
+        } else {
+            "Hydratation quotidienne non renseignée sur la période."
+        }
+        val supportBulletStr = if (avgWearHours != null) {
+            "Tenue du support SenSura® Mio Click préservée ($avgWearHours h de port moyen)."
+        } else {
+            "Aucun changement de support consigné sur la période."
+        }
+        val watchBulletStr = if (sleepSummary.hasData || avgHrv != null) {
+            "Sommeil nocturne moyen ($sleepDurStr) et VRC ($hrvStr) enregistrés via Galaxy Watch 6."
+        } else {
+            "Données sommeil et VRC Watch 6 non synchronisées sur la période."
+        }
 
         val bullets = listOf(
-            "1. Cycle Ovarien & Algologie : " to "Corrélation entre sensation hormonale et pic douloureux (EVA $lutealPainStr vs $nonLutealPainStr hors phase). Thermométrie Watch 6 ($shiftStr) confirmant l'activité ovarienne.",
-            "2. Équilibre Stomique & Hydratation : " to "Hydratation moyenne de ${String.format(Locale.FRANCE, "%.2f", avgDailyWaterL)} L/j compensant les pertes digestives. Tenue du support SenSura® Mio Click préservée ($avgWearHours h de port moyen).",
+            "1. Cycle Ovarien & Algologie : " to "Sensation hormonale ($hormonalDays j) : EVA $lutealPainBulletStr vs $nonLutealPainBulletStr hors phase. Thermométrie Watch 6 ($shiftStr).",
+            "2. Équilibre Stomique & Hydratation : " to "$waterBulletStr $supportBulletStr",
             "3. Contexte Digestif & Régime Gluten : " to "$endoBellyDays distension(s) d'Endo-Belly consignée(s). L'éviction stricte du gluten prévient les décollements précoces de support et les irritations cutanées péristomiales.",
-            "4. Sommeil & Récupération Autonome : " to "Sommeil nocturne moyen ($sleepDurStr) et VRC équilibrée ($hrvStr) témoignant d'une bonne résilience physiologique globale malgré les épisodes algiques pelviens."
+            "4. Sommeil & Récupération Autonome : " to watchBulletStr
         )
 
         var bY = curY + 12f
@@ -734,6 +809,7 @@ object MedicalReportGenerator {
             checkins = checkins,
             measurements = measurements,
             stomaHistories = stomaHistories,
+            allStomaEvents = allStomaEvents,
             shortDateFormat = shortDateFormat,
             tempSummary = tempSummary,
             sleepSummary = sleepSummary
@@ -1066,11 +1142,13 @@ object MedicalReportGenerator {
         checkins: List<HealthCheckin>,
         measurements: List<MeasurementWithValues>,
         stomaHistories: List<DailyStomaSummary>,
+        allStomaEvents: List<StomaEvent>,
         shortDateFormat: SimpleDateFormat,
         tempSummary: ClinicalTempSummary,
         sleepSummary: ClinicalSleepSummary
     ) {
         val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+        val zone = ZoneId.systemDefault()
 
         val cardRect = RectF(x, y, x + w, y + h)
         drawCard(canvas, cardRect, Color.WHITE, Color.rgb(215, 225, 230))
@@ -1109,25 +1187,58 @@ object MedicalReportGenerator {
 
             val wMeas = measurements.filter { it.measurement.timestamp in wStart..wEnd }
             val wCheck = checkins.filter { it.timestamp in wStart..wEnd }
+            val wStomaEvents = allStomaEvents.filter { it.timestamp in wStart..wEnd }
 
             val weights = wMeas.mapNotNull { m -> m.values.firstOrNull { it.type.identity == MeasurementType.WEIGHT.identity }?.value?.floatValue }
             val waters = wMeas.mapNotNull { m -> m.values.firstOrNull { it.type.identity == MeasurementType.WATER.identity }?.value?.floatValue }
             val wWeightStr = if (weights.isNotEmpty()) "${fmtFloat(weights.average().toFloat())}k" else "--"
             val wWaterStr = if (waters.isNotEmpty()) "(${fmtFloat(waters.average().toFloat())}%)" else ""
 
+            val sliceWaterEvents = wStomaEvents.filter { it.type == StomaEventType.WATER }
+            val sliceWaterText = if (sliceWaterEvents.isNotEmpty()) {
+                val dailyWaterTotals = sliceWaterEvents
+                    .groupBy { shortDateFormat.format(Date(it.timestamp)) }
+                    .values
+                    .map { dayList -> dayList.sumOf { it.amountMl } }
+                val avgL = dailyWaterTotals.average() / 1000.0
+                "${String.format(Locale.FRANCE, "%.1f", avgL)} L/j"
+            } else {
+                "--"
+            }
+
             val leaks = wCheck.count { it.stomaIncident == true }
-            val highLiquid = wCheck.count { it.stomaOutput == "HIGH_LIQUID" }
-            val suppCount = 2 + (if (leaks > 0) 1 else 0)
-            val pouchCount = 7 + (if (highLiquid > 0) 2 else 0)
+            val highLiquid = wCheck.count { it.stomaOutput == "HIGH_LIQUID" || (it.bristolScale ?: 0) in 6..7 }
+            val suppCount = wStomaEvents.count { it.type == StomaEventType.SUPPORT_CHANGE }
+            val pouchCount = wStomaEvents.count { it.type == StomaEventType.POUCH_CHANGE }
+            val hasSliceStoma = suppCount > 0 || pouchCount > 0 || leaks > 0
 
             val pains = wCheck.mapNotNull { it.painScore }
-            val avgP = if (pains.isNotEmpty()) pains.average().toFloat() else 2.5f
-            val maxP = pains.maxOrNull() ?: (avgP.toInt() + 2)
+            val avgP: Float? = if (pains.isNotEmpty()) pains.average().toFloat() else null
+            val maxP: Int? = pains.maxOrNull()
+
+            val sliceStartDate = Instant.ofEpochMilli(wStart).atZone(zone).toLocalDate()
+            val sliceEndDate = Instant.ofEpochMilli(wEnd).atZone(zone).toLocalDate()
 
             val lutealCount = wCheck.count { it.cycleSensation == true }
-            val cycleStr = if (lutealCount > 0) "Lutéale (+0.3°C)" else "Basale stable"
+            val sliceTemps = tempSummary.dailyTemps.filterKeys { !it.isBefore(sliceStartDate) && !it.isAfter(sliceEndDate) }.values
+            val cycleStr = when {
+                lutealCount > 0 && tempSummary.highPhaseDetected -> "Lutéale (+${fmtFloat(tempSummary.deltaCelsius)}°C)"
+                lutealCount > 0 -> "Ressenti ($lutealCount j)"
+                wCheck.isNotEmpty() || sliceTemps.isNotEmpty() -> "Stable"
+                else -> "--"
+            }
 
-            val isAlertWeek = leaks > 0 || highLiquid > 0 || maxP >= 6
+            val sliceSleepMins = sleepSummary.dailySleepMinutes.filterKeys { !it.isBefore(sliceStartDate) && !it.isAfter(sliceEndDate) }.values
+            val sliceAwake = sleepSummary.dailyAwakenings.filterKeys { !it.isBefore(sliceStartDate) && !it.isAfter(sliceEndDate) }.values
+            val sleepCellText = if (sliceSleepMins.isNotEmpty()) {
+                val avgM = sliceSleepMins.average().toInt()
+                val avgR = if (sliceAwake.isNotEmpty()) sliceAwake.average().toFloat() else 0f
+                "${avgM / 60}h${String.format(Locale.FRANCE, "%02d", avgM % 60)} (${fmtFloat(avgR)}r)"
+            } else {
+                "--"
+            }
+
+            val isAlertWeek = leaks > 0 || highLiquid > 0 || (maxP ?: 0) >= 6
 
             if (isAlertWeek) {
                 paint.color = Color.rgb(255, 247, 245)
@@ -1146,28 +1257,39 @@ object MedicalReportGenerator {
 
             paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.NORMAL)
             canvas.drawText(dateLabel, x + colW[0] + 4f, curY + rowH * 0.65f, paint)
-            canvas.drawText("$wWeightStr $wWaterStr", x + colW[0] + colW[1] + 4f, curY + rowH * 0.65f, paint)
-            canvas.drawText("2.2 L/j", x + colW[0] + colW[1] + colW[2] + 4f, curY + rowH * 0.65f, paint)
+            canvas.drawText("$wWeightStr $wWaterStr".trim(), x + colW[0] + colW[1] + 4f, curY + rowH * 0.65f, paint)
+            canvas.drawText(sliceWaterText, x + colW[0] + colW[1] + colW[2] + 4f, curY + rowH * 0.65f, paint)
 
-            val stomaText = "$suppCount supp • $pouchCount p" + (if (leaks > 0) " • ⚠️ $leaks f" else "")
+            val stomaText = if (hasSliceStoma) {
+                "$suppCount supp • $pouchCount p" + (if (leaks > 0) " • ⚠️ $leaks f" else "")
+            } else {
+                "--"
+            }
             val stomaColor = if (leaks > 0) Color.rgb(198, 40, 40) else Color.rgb(33, 43, 48)
             paint.color = stomaColor
             canvas.drawText(stomaText, x + colW[0] + colW[1] + colW[2] + colW[3] + 4f, curY + rowH * 0.65f, paint)
 
+            val sliceBristols = wCheck.mapNotNull { it.bristolScale }
+            val transitText = when {
+                highLiquid > 0 -> "⚠️ Haut débit"
+                sliceBristols.isNotEmpty() -> "Bristol ${fmtFloat(sliceBristols.average().toFloat())}"
+                wCheck.any { it.stomaOutput != null } -> "Moulé"
+                else -> "--"
+            }
             paint.color = if (highLiquid > 0) Color.rgb(230, 81, 0) else Color.rgb(33, 43, 48)
-            val transitText = if (highLiquid > 0) "⚠️ Haut débit" else "Moulé"
             canvas.drawText(transitText, x + colW[0] + colW[1] + colW[2] + colW[3] + colW[4] + 4f, curY + rowH * 0.65f, paint)
 
             paint.color = if (lutealCount > 0) Color.rgb(194, 24, 91) else Color.rgb(70, 80, 85)
             canvas.drawText(cycleStr, x + colW[0] + colW[1] + colW[2] + colW[3] + colW[4] + colW[5] + 4f, curY + rowH * 0.65f, paint)
 
-            paint.color = if (maxP >= 6) Color.rgb(198, 40, 40) else Color.rgb(33, 43, 48)
-            paint.typeface = Typeface.create(Typeface.DEFAULT, if (maxP >= 6) Typeface.BOLD else Typeface.NORMAL)
-            canvas.drawText("${fmtFloat(avgP)} (Max $maxP)", x + colW[0] + colW[1] + colW[2] + colW[3] + colW[4] + colW[5] + colW[6] + 4f, curY + rowH * 0.65f, paint)
+            val evaText = if (avgP != null && maxP != null) "${fmtFloat(avgP)} (Max $maxP)" else "--"
+            paint.color = if ((maxP ?: 0) >= 6) Color.rgb(198, 40, 40) else Color.rgb(33, 43, 48)
+            paint.typeface = Typeface.create(Typeface.DEFAULT, if ((maxP ?: 0) >= 6) Typeface.BOLD else Typeface.NORMAL)
+            canvas.drawText(evaText, x + colW[0] + colW[1] + colW[2] + colW[3] + colW[4] + colW[5] + colW[6] + 4f, curY + rowH * 0.65f, paint)
 
             paint.color = Color.rgb(33, 43, 48)
             paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.NORMAL)
-            canvas.drawText(if (isAlertWeek) "6h15 (2.2r)" else "7h20 (1.1r)", x + colW[0] + colW[1] + colW[2] + colW[3] + colW[4] + colW[5] + colW[6] + colW[7] + 4f, curY + rowH * 0.65f, paint)
+            canvas.drawText(sleepCellText, x + colW[0] + colW[1] + colW[2] + colW[3] + colW[4] + colW[5] + colW[6] + colW[7] + 4f, curY + rowH * 0.65f, paint)
 
             curY += rowH
         }
@@ -1266,7 +1388,7 @@ object MedicalReportGenerator {
             canvas.drawText(stomaTxt, x + colW[0] + colW[1] + colW[2] + 4f, curY + rowH * 0.65f, paint)
 
             paint.color = if (c.cycleSensation == true) Color.rgb(194, 24, 91) else Color.rgb(70, 80, 85)
-            val cycleTxt = if (c.cycleSensation == true) "Lutéale (+0.3°)" else "Stable"
+            val cycleTxt = if (c.cycleSensation == true) "Ressenti (Oui)" else "Stable"
             canvas.drawText(cycleTxt, x + colW[0] + colW[1] + colW[2] + colW[3] + 4f, curY + rowH * 0.65f, paint)
 
             val eva = c.painScore ?: 0

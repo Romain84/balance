@@ -18,12 +18,14 @@
 package com.health.openscale
 
 import android.app.Application
+import android.os.Build
 import android.util.Log
 import androidx.health.connect.client.HealthConnectClient
 import androidx.hilt.work.HiltWorkerFactory
 import androidx.work.Configuration
 import com.health.openscale.core.data.MeasurementType
 import com.health.openscale.core.database.DatabaseRepository
+import com.health.openscale.core.di.clinicalEntryPoint
 import com.health.openscale.core.facade.SettingsFacade
 import com.health.openscale.core.healthconnect.HealthConnectSyncManager
 import com.health.openscale.core.healthconnect.HealthConnectSyncScheduler
@@ -60,7 +62,25 @@ class OpenScaleApp : Application(), Configuration.Provider {
 
         initializeLogging()
         initializeDefaultData()
-        initializeHealthConnect()
+        if (!Build.FINGERPRINT.equals("robolectric", ignoreCase = true)) {
+            initializeClinicalSingletons()
+            initializeHealthConnect()
+        }
+    }
+
+    private fun initializeClinicalSingletons() {
+        applicationScope.launch(Dispatchers.IO) {
+            try {
+                val entryPoint = applicationContext.clinicalEntryPoint()
+                entryPoint.stomaTrackingRepository()
+                entryPoint.medicationRepository()
+                entryPoint.stomaProductRepository()
+                entryPoint.stomaOrderHistoryRepository()
+                entryPoint.clinicalHealthConnectReader()
+            } catch (e: Exception) {
+                Log.e(TAG, "Error pre-warming clinical singletons", e)
+            }
+        }
     }
 
     private fun initializeLogging() {
@@ -113,7 +133,9 @@ class OpenScaleApp : Application(), Configuration.Provider {
                         }
                         healthConnectSyncScheduler.get().scheduleRecoverySync()
                         healthConnectSyncScheduler.get().enqueue(fullHistory = false)
-                        com.health.openscale.core.stoma.StomaTrackingRepository(applicationContext).syncWithHealthConnect()
+                        applicationContext.clinicalEntryPoint()
+                            .stomaTrackingRepository()
+                            .syncWithHealthConnect()
                     }
                 }
             } catch (e: Exception) {

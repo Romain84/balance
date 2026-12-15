@@ -9,7 +9,7 @@
  */
 package com.health.openscale.ui.screen.dialog
 
-import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -30,17 +30,12 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.LocalHospital
-import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -62,11 +57,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.health.openscale.core.data.HealthCheckin
+import com.health.openscale.ui.theme.clinicalColors
 import kotlin.math.roundToInt
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
@@ -82,30 +76,47 @@ fun HealthCheckinSheet(
     onSave: (HealthCheckin) -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val colors = clinicalColors()
 
-    var painScoreFloat by remember { mutableFloatStateOf((existingCheckin?.painScore ?: 2).toFloat()) }
+    var painScoreFloat by remember(existingCheckin) {
+        mutableFloatStateOf((existingCheckin?.painScore ?: 2).toFloat())
+    }
     val painScore = painScoreFloat.roundToInt()
 
-    var selectedLocations by remember {
+    var selectedLocations by remember(existingCheckin) {
         mutableStateOf(
             existingCheckin?.painLocations?.split(",")?.map { it.trim() }?.filter { it.isNotEmpty() }?.toSet()
                 ?: emptySet()
         )
     }
 
-    // Supposition cycle menstruel / hormonal ressenti (Oui / Non)
-    var cycleSensation by remember { mutableStateOf(existingCheckin?.cycleSensation ?: false) }
+    // Sensation hormonale post-hystérectomie (Oui / Non)
+    var cycleSensation by remember(existingCheckin) {
+        mutableStateOf(existingCheckin?.cycleSensation ?: false)
+    }
 
     // Stomie
-    var stomaOutput by remember { mutableStateOf(existingCheckin?.stomaOutput ?: "NORMAL") }
-    var stomaIncident by remember { mutableStateOf(existingCheckin?.stomaIncident ?: false) }
-    var bristolScale by remember { mutableStateOf<Int?>(existingCheckin?.bristolScale) }
+    var stomaOutput by remember(existingCheckin) {
+        mutableStateOf(existingCheckin?.stomaOutput ?: "NORMAL")
+    }
+    var stomaIncident by remember(existingCheckin) {
+        mutableStateOf(existingCheckin?.stomaIncident ?: false)
+    }
+    var bristolScale by remember(existingCheckin) {
+        mutableStateOf<Int?>(existingCheckin?.bristolScale)
+    }
 
     // Gluten & Digestif
-    var bloatingLevel by remember { mutableStateOf(existingCheckin?.bloatingLevel ?: "NONE") }
-    var glutenExposure by remember { mutableStateOf(existingCheckin?.glutenExposure ?: "NONE") }
+    var bloatingLevel by remember(existingCheckin) {
+        mutableStateOf(existingCheckin?.bloatingLevel ?: "NONE")
+    }
+    var glutenExposure by remember(existingCheckin) {
+        mutableStateOf(existingCheckin?.glutenExposure ?: "NONE")
+    }
 
-    var notes by remember { mutableStateOf(existingCheckin?.notes.orEmpty()) }
+    var notes by remember(existingCheckin) {
+        mutableStateOf(existingCheckin?.notes.orEmpty())
+    }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -130,13 +141,13 @@ fun HealthCheckinSheet(
                         modifier = Modifier
                             .size(38.dp)
                             .clip(CircleShape)
-                            .background(MaterialTheme.colorScheme.primaryContainer),
+                            .background(colors.softBlueContainer),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
                             imageVector = Icons.Default.LocalHospital,
                             contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                            tint = colors.brandNavy,
                             modifier = Modifier.size(22.dp)
                         )
                     }
@@ -145,17 +156,22 @@ fun HealthCheckinSheet(
                         Text(
                             text = "Check-in Santé du Jour",
                             style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold
+                            fontWeight = FontWeight.Bold,
+                            color = colors.primaryText
                         )
                         Text(
                             text = "Suivi digestif, stomie & cycle hormonal",
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = colors.secondaryText
                         )
                     }
                 }
                 IconButton(onClick = onDismiss) {
-                    Icon(imageVector = Icons.Default.Close, contentDescription = "Fermer")
+                    Icon(
+                        imageVector = Icons.Default.Close,
+                        contentDescription = "Fermer",
+                        tint = colors.secondaryText
+                    )
                 }
             }
 
@@ -163,26 +179,31 @@ fun HealthCheckinSheet(
 
             // 1. ENDOMÉTRIOSE & DOULEUR
             if (isEndoEnabled) {
-                SectionCard(title = "Endométriose & Douleur", badgeColor = Color(0xFFD81B60)) {
+                SectionCard(title = "Endométriose & Douleur", badgeColor = colors.hormonalFg) {
                     // Échelle EVA
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text("Échelle de douleur (EVA)", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
-                        val painColor = when {
-                            painScore <= 3 -> Color(0xFF4CAF50)
-                            painScore <= 6 -> Color(0xFFFB8C00)
-                            else -> Color(0xFFE53935)
+                        Text(
+                            text = "Échelle de douleur (EVA)",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = colors.primaryText
+                        )
+                        val (painBg, painFg) = when {
+                            painScore <= 3 -> colors.optimalBg to colors.optimalFg
+                            painScore <= 6 -> colors.warningBg to colors.warningFg
+                            else -> colors.criticalBg to colors.criticalFg
                         }
                         Surface(
                             shape = RoundedCornerShape(12.dp),
-                            color = painColor.copy(alpha = 0.15f)
+                            color = painBg
                         ) {
                             Text(
                                 text = "$painScore / 10",
-                                color = painColor,
+                                color = painFg,
                                 fontWeight = FontWeight.Bold,
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
                                 style = MaterialTheme.typography.bodyMedium
@@ -202,7 +223,11 @@ fun HealthCheckinSheet(
                     )
 
                     // Pain symptoms
-                    Text("Symptômes ressentis :", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(
+                        text = "Symptômes ressentis :",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.secondaryText
+                    )
                     Spacer(modifier = Modifier.height(4.dp))
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         listOf("Pelvienne", "Crampes", "Lombaires", "Fatigue intense").forEach { tag ->
@@ -219,17 +244,18 @@ fun HealthCheckinSheet(
 
                     Spacer(modifier = Modifier.height(10.dp))
 
-                    // Cycle menstruel ressenti (sensation hormonale) : Oui / Non
+                    // Formulation clinique obligatoire (post-hystérectomie)
                     Column {
                         Text(
-                            text = "Cycle menstruel ressenti (sensation hormonale) :",
+                            text = "Cycle menstruel ressenti (sensation hormonale) : Oui / Non",
                             style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = FontWeight.SemiBold
+                            fontWeight = FontWeight.SemiBold,
+                            color = colors.primaryText
                         )
                         Text(
                             text = "Fluctuations hormonales ou sensations ovariennes ressenties (post-hystérectomie)",
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = colors.secondaryText
                         )
                         Spacer(modifier = Modifier.height(6.dp))
                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -239,7 +265,7 @@ fun HealthCheckinSheet(
                                 onClick = { cycleSensation = false }
                             )
                             ChoicePill(
-                                label = "Oui (Phase ressentie) 🌸",
+                                label = "Oui",
                                 selected = cycleSensation,
                                 onClick = { cycleSensation = true }
                             )
@@ -251,8 +277,13 @@ fun HealthCheckinSheet(
 
             // 2. STOMIE & TRANSIT
             if (isStomaEnabled) {
-                SectionCard(title = "Stomie & Équilibre Hydrique", badgeColor = Color(0xFF00897B)) {
-                    Text("Débit de la stomie :", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                SectionCard(title = "Stomie & Équilibre Hydrique", badgeColor = colors.brandEmerald) {
+                    Text(
+                        text = "Débit de la stomie :",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = colors.primaryText
+                    )
                     Spacer(modifier = Modifier.height(6.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         ChoicePill("Normal", stomaOutput == "NORMAL") { stomaOutput = "NORMAL" }
@@ -262,7 +293,12 @@ fun HealthCheckinSheet(
 
                     Spacer(modifier = Modifier.height(12.dp))
 
-                    Text("Apparence des selles (Échelle de Bristol) :", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                    Text(
+                        text = "Apparence des selles (Échelle de Bristol) :",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = colors.primaryText
+                    )
                     Spacer(modifier = Modifier.height(6.dp))
                     val bristolOptions = listOf(
                         1 to "Type 1 : Noisettes dures",
@@ -294,7 +330,12 @@ fun HealthCheckinSheet(
 
                     Spacer(modifier = Modifier.height(12.dp))
 
-                    Text("Appareillage & Poche :", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                    Text(
+                        text = "Appareillage & Poche :",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = colors.primaryText
+                    )
                     Spacer(modifier = Modifier.height(6.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         ChoicePill("Poche stable ✓", !stomaIncident) { stomaIncident = false }
@@ -306,8 +347,13 @@ fun HealthCheckinSheet(
 
             // 3. DIGESTIF & SANS GLUTEN
             if (isGlutenEnabled) {
-                SectionCard(title = "Digestif & Éviction Gluten", badgeColor = Color(0xFFF57C00)) {
-                    Text("Confort abdominal / Gonflement :", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                SectionCard(title = "Digestif & Éviction Gluten", badgeColor = colors.warningFg) {
+                    Text(
+                        text = "Confort abdominal / Gonflement :",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = colors.primaryText
+                    )
                     Spacer(modifier = Modifier.height(6.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         ChoicePill("Confort ✓", bloatingLevel == "NONE") { bloatingLevel = "NONE" }
@@ -317,7 +363,12 @@ fun HealthCheckinSheet(
 
                     Spacer(modifier = Modifier.height(10.dp))
 
-                    Text("Régime Sans Gluten :", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                    Text(
+                        text = "Régime Sans Gluten :",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = colors.primaryText
+                    )
                     Spacer(modifier = Modifier.height(6.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         ChoicePill("100% Sans gluten", glutenExposure == "NONE") { glutenExposure = "NONE" }
@@ -391,12 +442,12 @@ private fun SectionCard(
     badgeColor: Color,
     content: @Composable () -> Unit
 ) {
+    val colors = clinicalColors()
     Card(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(14.dp),
-        colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
-        )
+        colors = CardDefaults.cardColors(containerColor = colors.cardSurface),
+        border = BorderStroke(1.dp, colors.cardBorder.copy(alpha = 0.5f))
     ) {
         Column(modifier = Modifier.padding(14.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -411,7 +462,7 @@ private fun SectionCard(
                     text = title,
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onSurface
+                    color = colors.primaryText
                 )
             }
             Spacer(modifier = Modifier.height(10.dp))
@@ -427,15 +478,23 @@ private fun ChoicePill(
     isAlert: Boolean = false,
     onClick: () -> Unit
 ) {
+    val colors = clinicalColors()
     val containerColor = when {
-        selected && isAlert -> Color(0xFFD32F2F)
+        selected && isAlert -> MaterialTheme.colorScheme.error
         selected -> MaterialTheme.colorScheme.primary
-        else -> MaterialTheme.colorScheme.surface
+        isAlert -> colors.criticalBg
+        else -> colors.softNeutralContainer
     }
     val contentColor = when {
-        selected -> Color.White
-        isAlert -> Color(0xFFD32F2F)
-        else -> MaterialTheme.colorScheme.onSurface
+        selected && isAlert -> MaterialTheme.colorScheme.onError
+        selected -> MaterialTheme.colorScheme.onPrimary
+        isAlert -> colors.criticalFg
+        else -> colors.primaryText
+    }
+    val borderStroke = when {
+        selected -> null
+        isAlert -> BorderStroke(1.dp, colors.criticalBorder.copy(alpha = 0.6f))
+        else -> BorderStroke(1.dp, colors.cardBorder.copy(alpha = 0.6f))
     }
 
     Surface(
@@ -443,7 +502,7 @@ private fun ChoicePill(
         shape = RoundedCornerShape(20.dp),
         color = containerColor,
         shadowElevation = if (selected) 2.dp else 0.dp,
-        border = if (!selected) androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.3f)) else null
+        border = borderStroke
     ) {
         Text(
             text = label,

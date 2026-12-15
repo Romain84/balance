@@ -86,7 +86,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
@@ -106,18 +106,20 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavController
 import com.health.openscale.core.data.StomaCatalog
 import com.health.openscale.core.data.StomaOrderHistoryEntry
-import com.health.openscale.core.data.StomaOrderHistoryRepository
 import com.health.openscale.core.data.StomaOrderItemRecord
 import com.health.openscale.core.data.StomaProduct
-import com.health.openscale.core.data.StomaProductRepository
 import com.health.openscale.core.service.StomaOrderReportGenerator
 import com.health.openscale.core.stoma.StomaEvent
 import com.health.openscale.core.stoma.StomaEventType
-import com.health.openscale.core.stoma.StomaTrackingRepository
+import com.health.openscale.ui.shared.ClinicalTrackingViewModel
 import com.health.openscale.ui.shared.SharedViewModel
+import com.health.openscale.ui.theme.ClinicalColors
+import com.health.openscale.ui.theme.clinicalColors
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -128,14 +130,20 @@ import java.util.Locale
 import kotlin.math.ceil
 import kotlin.math.roundToInt
 
-private val ColoplastBlue = Color(0xFF00365B)
-private val EmeraldGreen = Color(0xFF00695C)
-private val TurquoiseTeal = Color(0xFF009DA8)
-private val SoftTealBg = Color(0xFFEAF7F8)
-private val SoftBlueBg = Color(0xFFF0F4F8)
+private const val CATEGORY_ALL = "Tous"
+private const val CATEGORY_CART = "__CART__"
 
 private const val THIRTY_DAYS_MS = 30L * 24L * 3600L * 1000L
 private const val ONE_DAY_MS = 24.0 * 3600.0 * 1000.0
+
+private fun ClinicalColors.solidNavyBg(): Color =
+    if (isDark) Color(0xFF0A4B78) else brandNavy
+
+private fun ClinicalColors.solidEmeraldBg(): Color =
+    if (isDark) Color(0xFF00695C) else brandEmerald
+
+private fun ClinicalColors.solidTealBg(): Color =
+    if (isDark) Color(0xFF007C86) else brandTeal
 
 private data class StomaConsumptionEstimate(
     val eventCount: Int,
@@ -247,24 +255,23 @@ private fun copyTextToClipboard(context: Context, label: String, text: String) {
 @Composable
 fun StomaOrderScreen(
     navController: NavController,
-    sharedViewModel: SharedViewModel
+    sharedViewModel: SharedViewModel,
+    clinicalTrackingViewModel: ClinicalTrackingViewModel = hiltViewModel()
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val activeUser by sharedViewModel.selectedUser.collectAsState()
+    val colors = clinicalColors()
 
-    val repository = remember { StomaProductRepository(context) }
-    val historyRepo = remember { StomaOrderHistoryRepository(context) }
-    val trackingRepo = remember { StomaTrackingRepository(context) }
-    val generator = remember { StomaOrderReportGenerator(context) }
+    val activeUser by sharedViewModel.selectedUser.collectAsStateWithLifecycle()
+    val allProducts by clinicalTrackingViewModel.stomaProducts.collectAsStateWithLifecycle()
+    val orderHistory by clinicalTrackingViewModel.stomaOrderHistory.collectAsStateWithLifecycle()
+    val customPreset by clinicalTrackingViewModel.customStomaPreset.collectAsStateWithLifecycle()
+    val trackingEvents by clinicalTrackingViewModel.stomaEvents.collectAsStateWithLifecycle()
 
-    val allProducts by repository.products.collectAsState()
-    val orderHistory by historyRepo.ordersFlow.collectAsState()
-    val customPreset by historyRepo.customPresetFlow.collectAsState()
-    val trackingEvents by trackingRepo.eventsFlow.collectAsState()
+    val generator = remember(context) { StomaOrderReportGenerator(context) }
 
     LaunchedEffect(Unit) {
-        repository.upgradeCatalogToV2IfNeeded()
+        clinicalTrackingViewModel.upgradeStomaCatalogIfNeeded()
     }
 
     var selectedTab by remember { mutableIntStateOf(0) }
@@ -289,24 +296,50 @@ fun StomaOrderScreen(
     var quantityDialogProduct by remember { mutableStateOf<StomaProduct?>(null) }
     var historyEntryToDelete by remember { mutableStateOf<StomaOrderHistoryEntry?>(null) }
 
-    val categories = remember(allProducts) {
-        listOf("Tous") + allProducts.map { it.category }.distinct()
+    val realCategories = remember(allProducts) {
+        allProducts.map { it.category }.distinct()
     }
-
-    val filteredProducts = remember(allProducts, searchQuery, selectedCategory) {
-        allProducts.filter { prod ->
-            val matchesCategory = selectedCategory == null || selectedCategory == "Tous" || prod.category == selectedCategory
-            val matchesSearch = searchQuery.isBlank() ||
-                prod.name.contains(searchQuery, ignoreCase = true) ||
-                prod.ref.contains(searchQuery, ignoreCase = true) ||
-                prod.detail.contains(searchQuery, ignoreCase = true) ||
-                prod.gtin.contains(searchQuery, ignoreCase = true)
-            matchesCategory && matchesSearch
+    val totalCountsByCategory = remember(allProducts) {
+        allProducts.groupingBy { it.category }.eachCount()
+    }
+    val selectedCountsByCategory by remember(allProducts) {
+        derivedStateOf {
+            val map = HashMap<String, Int>()
+            allProducts.forEach { prod ->
+                if ((quantities[prod.id] ?: 0) > 0) {
+                    map[prod.category] = (map[prod.category] ?: 0) + 1
+                }
+            }
+            map
         }
     }
 
-    val selectedOrderItems = remember(allProducts, quantities.toMap()) {
-        buildOrderItems(allProducts, quantities)
+    val filteredProducts by remember(allProducts, searchQuery, selectedCategory) {
+        derivedStateOf {
+            allProducts.filter { prod ->
+                val matchesCategory = when (selectedCategory) {
+                    null, CATEGORY_ALL -> true
+                    CATEGORY_CART -> (quantities[prod.id] ?: 0) > 0
+                    else -> prod.category == selectedCategory
+                }
+                val matchesSearch = searchQuery.isBlank() ||
+                    prod.name.contains(searchQuery, ignoreCase = true) ||
+                    prod.ref.contains(searchQuery, ignoreCase = true) ||
+                    prod.detail.contains(searchQuery, ignoreCase = true) ||
+                    prod.gtin.contains(searchQuery, ignoreCase = true)
+                matchesCategory && matchesSearch
+            }
+        }
+    }
+
+    val groupedProducts = remember(filteredProducts) {
+        filteredProducts.groupBy { it.category }
+    }
+
+    val selectedOrderItems by remember(allProducts) {
+        derivedStateOf {
+            buildOrderItems(allProducts, quantities)
+        }
     }
     val totalSelectedItems = selectedOrderItems.size
     val totalUnits = selectedOrderItems.sumOf { it.quantity }
@@ -377,12 +410,12 @@ fun StomaOrderScreen(
                     items = itemsSnapshot,
                     notes = cleanNotes
                 )
-                historyRepo.saveOrder(
-                    patientName = patientSnapshot,
-                    notes = cleanNotes,
-                    items = toOrderItemRecords(itemsSnapshot)
-                )
                 withContext(Dispatchers.Main) {
+                    clinicalTrackingViewModel.saveStomaOrder(
+                        patientName = patientSnapshot,
+                        notes = cleanNotes,
+                        items = toOrderItemRecords(itemsSnapshot)
+                    )
                     isBusy = false
                     onReady(file, patientSnapshot, itemsSnapshot, cleanNotes)
                 }
@@ -415,13 +448,11 @@ fun StomaOrderScreen(
             notes = cleanNotes
         )
         copyTextToClipboard(context, "Commande Matériel Stomie", summary)
-        scope.launch(Dispatchers.IO) {
-            historyRepo.saveOrder(
-                patientName = patientSnapshot,
-                notes = cleanNotes,
-                items = toOrderItemRecords(itemsSnapshot)
-            )
-        }
+        clinicalTrackingViewModel.saveStomaOrder(
+            patientName = patientSnapshot,
+            notes = cleanNotes,
+            items = toOrderItemRecords(itemsSnapshot)
+        )
         Toast.makeText(context, "Texte copié pour SMS / WhatsApp & sauvegardé ✓", Toast.LENGTH_SHORT).show()
     }
 
@@ -443,12 +474,13 @@ fun StomaOrderScreen(
                     Column {
                         Text(
                             text = "Commande de Matériel",
-                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                            color = colors.primaryText
                         )
                         Text(
                             text = "Catalogue & Bon Pharmacie",
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = colors.secondaryText
                         )
                     }
                 },
@@ -464,7 +496,7 @@ fun StomaOrderScreen(
                     if (totalSelectedItems > 0) {
                         Surface(
                             shape = RoundedCornerShape(12.dp),
-                            color = TurquoiseTeal,
+                            color = colors.solidTealBg(),
                             modifier = Modifier.padding(end = 4.dp)
                         ) {
                             Text(
@@ -483,7 +515,7 @@ fun StomaOrderScreen(
                         Icon(
                             imageVector = Icons.Default.Add,
                             contentDescription = "Ajouter un matériel",
-                            tint = ColoplastBlue
+                            tint = colors.brandNavy
                         )
                     }
 
@@ -501,7 +533,7 @@ fun StomaOrderScreen(
                             DropdownMenuItem(
                                 text = { Text("Ajouter un matériel") },
                                 leadingIcon = {
-                                    Icon(Icons.Default.Add, contentDescription = null, tint = TurquoiseTeal)
+                                    Icon(Icons.Default.Add, contentDescription = null, tint = colors.brandTeal)
                                 },
                                 onClick = {
                                     showTopMenu = false
@@ -512,7 +544,7 @@ fun StomaOrderScreen(
                             DropdownMenuItem(
                                 text = { Text("Restaurer catalogue par défaut") },
                                 leadingIcon = {
-                                    Icon(Icons.Default.Refresh, contentDescription = null, tint = ColoplastBlue)
+                                    Icon(Icons.Default.Refresh, contentDescription = null, tint = colors.brandNavy)
                                 },
                                 onClick = {
                                     showTopMenu = false
@@ -530,6 +562,7 @@ fun StomaOrderScreen(
         bottomBar = {
             if (selectedTab == 0) {
                 OrderBottomActionBar(
+                    colors = colors,
                     selectedItems = selectedOrderItems,
                     totalSelectedItems = totalSelectedItems,
                     totalUnits = totalUnits,
@@ -551,6 +584,7 @@ fun StomaOrderScreen(
         ) {
             // Segmented Tab Switch
             StomaSegmentedTabSwitch(
+                colors = colors,
                 selectedTab = selectedTab,
                 orderCount = orderHistory.size,
                 onSelectTab = { selectedTab = it },
@@ -567,8 +601,9 @@ fun StomaOrderScreen(
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     // Patient Header Card
-                    item {
+                    item(key = "patient_info_card") {
                         PatientInfoCard(
+                            colors = colors,
                             patientName = patientName,
                             notes = notes,
                             onPatientNameChange = { patientName = it },
@@ -577,13 +612,17 @@ fun StomaOrderScreen(
                     }
 
                     // Consumption Estimator Card (30-day rolling tracking)
-                    item {
-                        StomaConsumptionEstimatorCard(estimate = consumptionEstimate)
+                    item(key = "consumption_estimator") {
+                        StomaConsumptionEstimatorCard(
+                            colors = colors,
+                            estimate = consumptionEstimate
+                        )
                     }
 
                     // Quick Order Presets Bar (1-click)
-                    item {
+                    item(key = "quick_presets") {
                         QuickOrderPresetsBar(
+                            colors = colors,
                             hasCustomPreset = hasCustomPreset,
                             hasSelection = totalSelectedItems > 0,
                             onApplyWeekly = { applyWeeklyPreset() },
@@ -598,7 +637,7 @@ fun StomaOrderScreen(
                                         Toast.LENGTH_SHORT
                                     ).show()
                                 } else {
-                                    historyRepo.saveCustomPreset(snapshot)
+                                    clinicalTrackingViewModel.saveCustomStomaPreset(snapshot)
                                     Toast.makeText(
                                         context,
                                         "Panier enregistré comme mensuel type ✓",
@@ -615,7 +654,7 @@ fun StomaOrderScreen(
                     }
 
                     // Search Bar
-                    item {
+                    item(key = "search_bar") {
                         OutlinedTextField(
                             value = searchQuery,
                             onValueChange = { searchQuery = it },
@@ -624,7 +663,7 @@ fun StomaOrderScreen(
                                 Icon(
                                     imageVector = Icons.Default.Search,
                                     contentDescription = null,
-                                    tint = TurquoiseTeal
+                                    tint = colors.brandTeal
                                 )
                             },
                             trailingIcon = {
@@ -638,31 +677,114 @@ fun StomaOrderScreen(
                             modifier = Modifier.fillMaxWidth(),
                             shape = RoundedCornerShape(14.dp),
                             colors = OutlinedTextFieldDefaults.colors(
-                                focusedBorderColor = TurquoiseTeal,
-                                unfocusedContainerColor = MaterialTheme.colorScheme.surface
+                                focusedBorderColor = colors.brandTeal,
+                                unfocusedContainerColor = colors.cardSurface
                             )
                         )
                     }
 
-                    // Category Filter Row with counts & selected badges
-                    item {
+                    // Category Filter Row with Cart quick filter, counts & selected badges
+                    item(key = "category_filter_row") {
                         LazyRow(
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            items(categories) { cat ->
-                                val isSelected = (selectedCategory == cat) || (selectedCategory == null && cat == "Tous")
-                                val catProducts = if (cat == "Tous") {
-                                    allProducts
-                                } else {
-                                    allProducts.filter { it.category == cat }
-                                }
-                                val totalInCat = catProducts.size
-                                val selectedInCat = catProducts.count { (quantities[it.id] ?: 0) > 0 }
+                            item(key = "cat_all") {
+                                val isSelected = selectedCategory == null || selectedCategory == CATEGORY_ALL
+                                FilterChip(
+                                    selected = isSelected,
+                                    onClick = { selectedCategory = null },
+                                    label = {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            Text(
+                                                text = "$CATEGORY_ALL (${allProducts.size})",
+                                                fontSize = 12.sp,
+                                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
+                                            )
+                                            if (totalSelectedItems > 0) {
+                                                Surface(
+                                                    shape = CircleShape,
+                                                    color = if (isSelected) colors.solidTealBg() else colors.solidEmeraldBg()
+                                                ) {
+                                                    Text(
+                                                        text = "$totalSelectedItems",
+                                                        color = Color.White,
+                                                        fontSize = 10.sp,
+                                                        fontWeight = FontWeight.Bold,
+                                                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        selectedContainerColor = colors.solidNavyBg(),
+                                        selectedLabelColor = Color.White
+                                    ),
+                                    shape = RoundedCornerShape(20.dp)
+                                )
+                            }
+
+                            item(key = "cat_cart") {
+                                val isCartSelected = selectedCategory == CATEGORY_CART
+                                FilterChip(
+                                    selected = isCartSelected,
+                                    onClick = {
+                                        selectedCategory = if (isCartSelected) null else CATEGORY_CART
+                                    },
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = Icons.Default.ShoppingCart,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(15.dp)
+                                        )
+                                    },
+                                    label = {
+                                        Text(
+                                            text = "Panier ($totalSelectedItems)",
+                                            fontSize = 12.sp,
+                                            fontWeight = if (isCartSelected || totalSelectedItems > 0) {
+                                                FontWeight.Bold
+                                            } else {
+                                                FontWeight.Medium
+                                            }
+                                        )
+                                    },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        selectedContainerColor = colors.solidEmeraldBg(),
+                                        selectedLabelColor = Color.White,
+                                        selectedLeadingIconColor = Color.White,
+                                        containerColor = if (totalSelectedItems > 0) {
+                                            colors.softTealContainer
+                                        } else {
+                                            MaterialTheme.colorScheme.surface
+                                        },
+                                        labelColor = if (totalSelectedItems > 0) {
+                                            colors.brandEmerald
+                                        } else {
+                                            colors.secondaryText
+                                        },
+                                        iconColor = if (totalSelectedItems > 0) {
+                                            colors.brandEmerald
+                                        } else {
+                                            colors.secondaryText
+                                        }
+                                    ),
+                                    shape = RoundedCornerShape(20.dp)
+                                )
+                            }
+
+                            items(realCategories, key = { "cat_$it" }) { cat ->
+                                val isSelected = selectedCategory == cat
+                                val totalInCat = totalCountsByCategory[cat] ?: 0
+                                val selectedInCat = selectedCountsByCategory[cat] ?: 0
 
                                 FilterChip(
                                     selected = isSelected,
                                     onClick = {
-                                        selectedCategory = if (cat == "Tous") null else cat
+                                        selectedCategory = if (isSelected) null else cat
                                     },
                                     label = {
                                         Row(
@@ -677,7 +799,7 @@ fun StomaOrderScreen(
                                             if (selectedInCat > 0) {
                                                 Surface(
                                                     shape = CircleShape,
-                                                    color = if (isSelected) TurquoiseTeal else EmeraldGreen
+                                                    color = if (isSelected) colors.solidTealBg() else colors.solidEmeraldBg()
                                                 ) {
                                                     Text(
                                                         text = "$selectedInCat",
@@ -691,7 +813,7 @@ fun StomaOrderScreen(
                                         }
                                     },
                                     colors = FilterChipDefaults.filterChipColors(
-                                        selectedContainerColor = ColoplastBlue,
+                                        selectedContainerColor = colors.solidNavyBg(),
                                         selectedLabelColor = Color.White
                                     ),
                                     shape = RoundedCornerShape(20.dp)
@@ -700,14 +822,52 @@ fun StomaOrderScreen(
                         }
                     }
 
+                    // Empty cart or empty search feedback
+                    if (groupedProducts.isEmpty()) {
+                        item(key = "empty_filter_state") {
+                            Card(
+                                shape = RoundedCornerShape(14.dp),
+                                colors = CardDefaults.cardColors(containerColor = colors.softBlueContainer),
+                                border = BorderStroke(1.dp, colors.cardBorder),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(16.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Text(
+                                        text = if (selectedCategory == CATEGORY_CART) {
+                                            "Votre panier est actuellement vide"
+                                        } else {
+                                            "Aucun produit ne correspond à la recherche"
+                                        },
+                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                        color = colors.primaryText
+                                    )
+                                    OutlinedButton(
+                                        onClick = {
+                                            selectedCategory = null
+                                            searchQuery = ""
+                                        },
+                                        shape = RoundedCornerShape(10.dp)
+                                    ) {
+                                        Text("Afficher tout le catalogue", color = colors.brandNavy)
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     // Products List grouped by category
-                    val groupedProducts = filteredProducts.groupBy { it.category }
                     groupedProducts.forEach { (categoryName, categoryItems) ->
-                        if (selectedCategory == null || selectedCategory == "Tous") {
+                        if (selectedCategory == null || selectedCategory == CATEGORY_ALL || selectedCategory == CATEGORY_CART) {
                             item(key = "header_$categoryName") {
                                 Surface(
                                     shape = RoundedCornerShape(10.dp),
-                                    color = ColoplastBlue.copy(alpha = 0.08f),
+                                    color = colors.softBlueContainer,
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .padding(top = 6.dp)
@@ -722,12 +882,12 @@ fun StomaOrderScreen(
                                         Text(
                                             text = categoryName,
                                             style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                                            color = ColoplastBlue
+                                            color = colors.brandNavy
                                         )
                                         Text(
                                             text = "${categoryItems.size} réf.",
                                             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                            color = TurquoiseTeal
+                                            color = colors.brandTeal
                                         )
                                     }
                                 }
@@ -739,6 +899,7 @@ fun StomaOrderScreen(
                             val isSelected = currentQty > 0
 
                             StomaProductCard(
+                                colors = colors,
                                 product = product,
                                 quantity = currentQty,
                                 isSelected = isSelected,
@@ -775,7 +936,7 @@ fun StomaOrderScreen(
                     }
 
                     // Quick Add Card at bottom
-                    item {
+                    item(key = "quick_add_button") {
                         OutlinedButton(
                             onClick = {
                                 productToEdit = null
@@ -784,25 +945,27 @@ fun StomaOrderScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(vertical = 4.dp),
-                            shape = RoundedCornerShape(12.dp)
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, colors.cardBorder)
                         ) {
-                            Icon(imageVector = Icons.Default.Add, contentDescription = null, tint = TurquoiseTeal)
+                            Icon(imageVector = Icons.Default.Add, contentDescription = null, tint = colors.brandTeal)
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(
                                 text = "Ajouter un nouveau produit à la liste",
-                                color = ColoplastBlue,
+                                color = colors.brandNavy,
                                 fontWeight = FontWeight.SemiBold
                             )
                         }
                     }
 
-                    item {
+                    item(key = "bottom_spacer") {
                         Spacer(modifier = Modifier.height(16.dp))
                     }
                 }
             } else {
                 // History Tab
                 StomaOrderHistoryTab(
+                    colors = colors,
                     orders = orderHistory,
                     isBusy = isBusy,
                     onReorder = { entry ->
@@ -873,6 +1036,7 @@ fun StomaOrderScreen(
     // Compact Exact Quantity Dialog
     quantityDialogProduct?.let { prod ->
         ExactQuantityDialog(
+            colors = colors,
             productName = prod.name,
             initialQty = quantities[prod.id] ?: 0,
             onDismiss = { quantityDialogProduct = null },
@@ -890,18 +1054,19 @@ fun StomaOrderScreen(
     // Dialog for Adding or Editing a Product
     if (showEditDialog) {
         StomaProductEditDialog(
+            colors = colors,
             initialProduct = productToEdit,
-            existingCategories = allProducts.map { it.category }.distinct(),
+            existingCategories = realCategories,
             onDismiss = {
                 showEditDialog = false
                 productToEdit = null
             },
             onSave = { savedProduct ->
                 if (productToEdit == null) {
-                    repository.addProduct(savedProduct)
+                    clinicalTrackingViewModel.addStomaProduct(savedProduct)
                     Toast.makeText(context, "Produit « ${savedProduct.name} » ajouté", Toast.LENGTH_SHORT).show()
                 } else {
-                    repository.updateProduct(savedProduct)
+                    clinicalTrackingViewModel.updateStomaProduct(savedProduct)
                     Toast.makeText(context, "Produit « ${savedProduct.name} » modifié", Toast.LENGTH_SHORT).show()
                 }
                 showEditDialog = false
@@ -933,7 +1098,7 @@ fun StomaOrderScreen(
                 Button(
                     onClick = {
                         quantities.remove(prod.id)
-                        repository.deleteProduct(prod.id)
+                        clinicalTrackingViewModel.deleteStomaProduct(prod.id)
                         Toast.makeText(context, "« ${prod.name} » supprimé", Toast.LENGTH_SHORT).show()
                         productToDelete = null
                     },
@@ -958,7 +1123,7 @@ fun StomaOrderScreen(
                 Icon(
                     imageVector = Icons.Default.Refresh,
                     contentDescription = null,
-                    tint = ColoplastBlue
+                    tint = colors.brandNavy
                 )
             },
             title = {
@@ -973,11 +1138,14 @@ fun StomaOrderScreen(
                 Button(
                     onClick = {
                         quantities.clear()
-                        repository.resetToDefaults()
+                        clinicalTrackingViewModel.resetStomaCatalogToDefaults()
                         Toast.makeText(context, "Catalogue par défaut restauré", Toast.LENGTH_SHORT).show()
                         showResetConfirmDialog = false
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = ColoplastBlue)
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = colors.solidNavyBg(),
+                        contentColor = Color.White
+                    )
                 ) {
                     Text("Restaurer")
                 }
@@ -1008,7 +1176,7 @@ fun StomaOrderScreen(
             confirmButton = {
                 Button(
                     onClick = {
-                        historyRepo.deleteOrder(entry.id)
+                        clinicalTrackingViewModel.deleteStomaOrder(entry.id)
                         Toast.makeText(context, "Commande supprimée de l'historique", Toast.LENGTH_SHORT).show()
                         historyEntryToDelete = null
                     },
@@ -1028,6 +1196,7 @@ fun StomaOrderScreen(
 
 @Composable
 private fun StomaSegmentedTabSwitch(
+    colors: ClinicalColors,
     selectedTab: Int,
     orderCount: Int,
     onSelectTab: (Int) -> Unit,
@@ -1036,8 +1205,8 @@ private fun StomaSegmentedTabSwitch(
     Surface(
         modifier = modifier,
         shape = RoundedCornerShape(14.dp),
-        color = SoftBlueBg,
-        border = BorderStroke(1.dp, Color(0xFFD5E1EA))
+        color = colors.softBlueContainer,
+        border = BorderStroke(1.dp, colors.cardBorder)
     ) {
         Row(
             modifier = Modifier
@@ -1046,6 +1215,7 @@ private fun StomaSegmentedTabSwitch(
             horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
             SegmentedTabItem(
+                colors = colors,
                 label = "Catalogue & Panier",
                 icon = Icons.Default.ShoppingCart,
                 selected = selectedTab == 0,
@@ -1053,6 +1223,7 @@ private fun StomaSegmentedTabSwitch(
                 modifier = Modifier.weight(1f)
             )
             SegmentedTabItem(
+                colors = colors,
                 label = "Historique ($orderCount)",
                 icon = Icons.Default.History,
                 selected = selectedTab == 1,
@@ -1065,6 +1236,7 @@ private fun StomaSegmentedTabSwitch(
 
 @Composable
 private fun SegmentedTabItem(
+    colors: ClinicalColors,
     label: String,
     icon: ImageVector,
     selected: Boolean,
@@ -1076,7 +1248,7 @@ private fun SegmentedTabItem(
             .clip(RoundedCornerShape(10.dp))
             .clickable(onClick = onClick),
         shape = RoundedCornerShape(10.dp),
-        color = if (selected) ColoplastBlue else Color.Transparent
+        color = if (selected) colors.solidNavyBg() else Color.Transparent
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp),
@@ -1086,7 +1258,7 @@ private fun SegmentedTabItem(
             Icon(
                 imageVector = icon,
                 contentDescription = null,
-                tint = if (selected) Color.White else ColoplastBlue,
+                tint = if (selected) Color.White else colors.brandNavy,
                 modifier = Modifier.size(16.dp)
             )
             Spacer(modifier = Modifier.width(6.dp))
@@ -1095,7 +1267,7 @@ private fun SegmentedTabItem(
                 style = MaterialTheme.typography.labelLarge.copy(
                     fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
                 ),
-                color = if (selected) Color.White else ColoplastBlue,
+                color = if (selected) Color.White else colors.brandNavy,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
@@ -1105,13 +1277,15 @@ private fun SegmentedTabItem(
 
 @Composable
 private fun PatientInfoCard(
+    colors: ClinicalColors,
     patientName: String,
     notes: String,
     onPatientNameChange: (String) -> Unit,
     onNotesChange: (String) -> Unit
 ) {
     Card(
-        colors = CardDefaults.cardColors(containerColor = SoftBlueBg),
+        colors = CardDefaults.cardColors(containerColor = colors.softBlueContainer),
+        border = BorderStroke(1.dp, colors.cardBorder),
         shape = RoundedCornerShape(16.dp)
     ) {
         Column(modifier = Modifier.padding(14.dp)) {
@@ -1123,7 +1297,7 @@ private fun PatientInfoCard(
                     modifier = Modifier
                         .size(28.dp)
                         .clip(CircleShape)
-                        .background(ColoplastBlue),
+                        .background(colors.solidNavyBg()),
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
@@ -1136,7 +1310,7 @@ private fun PatientInfoCard(
                 Text(
                     text = "Informations Patient & Prescription",
                     style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                    color = ColoplastBlue
+                    color = colors.brandNavy
                 )
             }
 
@@ -1145,13 +1319,13 @@ private fun PatientInfoCard(
                 value = patientName,
                 onValueChange = onPatientNameChange,
                 label = { Text("Nom et Prénom du patient") },
-                placeholder = { Text("Ex: ANGELIQUE DUPONT") },
+                placeholder = { Text("Ex: ANGELIQUE GAFFIERO") },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(10.dp),
                 colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = TurquoiseTeal,
-                    focusedLabelColor = TurquoiseTeal
+                    focusedBorderColor = colors.brandTeal,
+                    focusedLabelColor = colors.brandTeal
                 )
             )
 
@@ -1165,8 +1339,8 @@ private fun PatientInfoCard(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(10.dp),
                 colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = TurquoiseTeal,
-                    focusedLabelColor = TurquoiseTeal
+                    focusedBorderColor = colors.brandTeal,
+                    focusedLabelColor = colors.brandTeal
                 )
             )
         }
@@ -1175,14 +1349,15 @@ private fun PatientInfoCard(
 
 @Composable
 private fun StomaConsumptionEstimatorCard(
+    colors: ClinicalColors,
     estimate: StomaConsumptionEstimate?
 ) {
     var expanded by remember { mutableStateOf(true) }
 
     Card(
         shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = Color.White),
-        border = BorderStroke(1.dp, TurquoiseTeal.copy(alpha = 0.4f)),
+        colors = CardDefaults.cardColors(containerColor = colors.cardSurface),
+        border = BorderStroke(1.dp, colors.brandTeal.copy(alpha = 0.45f)),
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(modifier = Modifier.padding(14.dp)) {
@@ -1201,13 +1376,13 @@ private fun StomaConsumptionEstimatorCard(
                         modifier = Modifier
                             .size(28.dp)
                             .clip(RoundedCornerShape(8.dp))
-                            .background(EmeraldGreen.copy(alpha = 0.12f)),
+                            .background(colors.brandEmerald.copy(alpha = 0.14f)),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
                             imageVector = Icons.Default.Analytics,
                             contentDescription = null,
-                            tint = EmeraldGreen,
+                            tint = colors.brandEmerald,
                             modifier = Modifier.size(17.dp)
                         )
                     }
@@ -1215,7 +1390,7 @@ private fun StomaConsumptionEstimatorCard(
                         Text(
                             text = "Calculateur de besoins (30 jours)",
                             style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                            color = ColoplastBlue
+                            color = colors.brandNavy
                         )
                         Text(
                             text = if (estimate != null) {
@@ -1224,14 +1399,14 @@ private fun StomaConsumptionEstimatorCard(
                                 "Repère mensuel standard"
                             },
                             style = MaterialTheme.typography.labelSmall,
-                            color = EmeraldGreen
+                            color = colors.brandEmerald
                         )
                     }
                 }
                 Icon(
                     imageVector = if (expanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
                     contentDescription = if (expanded) "Réduire" else "Déplier",
-                    tint = ColoplastBlue
+                    tint = colors.brandNavy
                 )
             }
 
@@ -1243,13 +1418,15 @@ private fun StomaConsumptionEstimatorCard(
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             EstimatorMetricTile(
+                                colors = colors,
                                 label = "Poches / jour",
                                 value = String.format(Locale.FRANCE, "%.1f / j", estimate.pouchesPerDay),
                                 subValue = "~${estimate.recommendedPouches30d} poches / 30 j",
-                                accentColor = TurquoiseTeal,
+                                accentColor = colors.brandTeal,
                                 modifier = Modifier.weight(1f)
                             )
                             EstimatorMetricTile(
+                                colors = colors,
                                 label = "Tenue support",
                                 value = if (estimate.waferWearDays != null) {
                                     String.format(Locale.FRANCE, "%.1f jours", estimate.waferWearDays)
@@ -1257,20 +1434,20 @@ private fun StomaConsumptionEstimatorCard(
                                     "${estimate.supportCount} posé(s)"
                                 },
                                 subValue = "~${estimate.recommendedSupports30d} supports / 30 j",
-                                accentColor = EmeraldGreen,
+                                accentColor = colors.brandEmerald,
                                 modifier = Modifier.weight(1f)
                             )
                         }
                     } else {
                         Surface(
                             shape = RoundedCornerShape(10.dp),
-                            color = SoftTealBg,
+                            color = colors.softTealContainer,
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Text(
                                 text = "Enregistrez au moins 2 changements dans l'onglet Stomie pour estimer votre consommation réelle.\nRepère indicatif : ~1 à 2 poches/jour (30 à 45/mois) et 1 support tous les 2 à 3 jours (10 à 15/mois).",
                                 style = MaterialTheme.typography.bodySmall,
-                                color = ColoplastBlue,
+                                color = colors.primaryText,
                                 modifier = Modifier.padding(10.dp)
                             )
                         }
@@ -1283,6 +1460,7 @@ private fun StomaConsumptionEstimatorCard(
 
 @Composable
 private fun EstimatorMetricTile(
+    colors: ClinicalColors,
     label: String,
     value: String,
     subValue: String,
@@ -1292,18 +1470,18 @@ private fun EstimatorMetricTile(
     Surface(
         modifier = modifier,
         shape = RoundedCornerShape(12.dp),
-        color = accentColor.copy(alpha = 0.08f)
+        color = accentColor.copy(alpha = 0.10f)
     ) {
         Column(modifier = Modifier.padding(10.dp)) {
             Text(
                 text = label,
                 style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+                color = colors.secondaryText
             )
             Text(
                 text = value,
                 style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                color = ColoplastBlue
+                color = colors.brandNavy
             )
             Text(
                 text = subValue,
@@ -1316,6 +1494,7 @@ private fun EstimatorMetricTile(
 
 @Composable
 private fun QuickOrderPresetsBar(
+    colors: ClinicalColors,
     hasCustomPreset: Boolean,
     hasSelection: Boolean,
     onApplyWeekly: () -> Unit,
@@ -1328,55 +1507,55 @@ private fun QuickOrderPresetsBar(
         Text(
             text = "Raccourcis de commande (1 clic)",
             style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-            color = ColoplastBlue
+            color = colors.brandNavy
         )
         LazyRow(
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            item {
+            item(key = "preset_weekly") {
                 PresetActionChip(
                     label = "Hebdo (1 sem.)",
                     icon = Icons.Default.ShoppingCart,
-                    containerColor = EmeraldGreen,
+                    containerColor = colors.solidEmeraldBg(),
                     contentColor = Color.White,
                     onClick = onApplyWeekly
                 )
             }
-            item {
+            item(key = "preset_monthly") {
                 PresetActionChip(
                     label = if (hasCustomPreset) "Mensuel type ★" else "Mensuel type",
                     icon = Icons.Default.DateRange,
-                    containerColor = ColoplastBlue,
+                    containerColor = colors.solidNavyBg(),
                     contentColor = Color.White,
                     onClick = onApplyMonthly
                 )
             }
-            item {
+            item(key = "preset_two_months") {
                 PresetActionChip(
                     label = "2 mois (×2)",
                     icon = Icons.Default.Add,
-                    containerColor = TurquoiseTeal,
+                    containerColor = colors.solidTealBg(),
                     contentColor = Color.White,
                     onClick = onApplyTwoMonths
                 )
             }
-            item {
+            item(key = "preset_save") {
                 PresetActionChip(
                     label = "Sauvegarder comme type",
                     icon = Icons.Default.Save,
-                    containerColor = if (hasSelection) EmeraldGreen.copy(alpha = 0.12f) else Color(0xFFF2F4F6),
-                    contentColor = if (hasSelection) EmeraldGreen else Color.Gray,
-                    borderColor = if (hasSelection) EmeraldGreen.copy(alpha = 0.45f) else Color(0xFFE0E0E0),
+                    containerColor = if (hasSelection) colors.softTealContainer else colors.softNeutralContainer,
+                    contentColor = if (hasSelection) colors.brandEmerald else colors.secondaryText,
+                    borderColor = if (hasSelection) colors.brandEmerald.copy(alpha = 0.45f) else colors.cardBorder,
                     onClick = onSaveAsPreset
                 )
             }
-            item {
+            item(key = "preset_clear") {
                 PresetActionChip(
                     label = "Vider",
                     icon = Icons.Default.Clear,
-                    containerColor = if (hasSelection) Color(0xFFFFEBEE) else Color(0xFFF2F4F6),
-                    contentColor = if (hasSelection) Color(0xFFC62828) else Color.Gray,
-                    borderColor = if (hasSelection) Color(0xFFEF9A9A) else Color(0xFFE0E0E0),
+                    containerColor = if (hasSelection) colors.criticalBg else colors.softNeutralContainer,
+                    contentColor = if (hasSelection) colors.criticalFg else colors.secondaryText,
+                    borderColor = if (hasSelection) colors.criticalBorder else colors.cardBorder,
                     onClick = onClear
                 )
             }
@@ -1423,6 +1602,7 @@ private fun PresetActionChip(
 
 @Composable
 private fun OrderBottomActionBar(
+    colors: ClinicalColors,
     selectedItems: List<StomaOrderReportGenerator.OrderItem>,
     totalSelectedItems: Int,
     totalUnits: Int,
@@ -1448,8 +1628,8 @@ private fun OrderBottomActionBar(
             if (totalSelectedItems > 0) {
                 Surface(
                     shape = RoundedCornerShape(12.dp),
-                    color = SoftBlueBg,
-                    border = BorderStroke(1.dp, TurquoiseTeal.copy(alpha = 0.35f)),
+                    color = colors.softBlueContainer,
+                    border = BorderStroke(1.dp, colors.brandTeal.copy(alpha = 0.4f)),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
@@ -1467,20 +1647,20 @@ private fun OrderBottomActionBar(
                                 Icon(
                                     imageVector = Icons.Default.ShoppingCart,
                                     contentDescription = null,
-                                    tint = ColoplastBlue,
+                                    tint = colors.brandNavy,
                                     modifier = Modifier.size(16.dp)
                                 )
                                 Text(
                                     text = "Panier : $totalSelectedItems réf. • $totalUnits boîte${if (totalUnits > 1) "s" else ""}",
                                     style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-                                    color = ColoplastBlue
+                                    color = colors.brandNavy
                                 )
                             }
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Text(
                                     text = if (isCartExpanded) "Masquer" else "Détails",
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = TurquoiseTeal
+                                    color = colors.brandTeal
                                 )
                                 Icon(
                                     imageVector = if (isCartExpanded) {
@@ -1489,7 +1669,7 @@ private fun OrderBottomActionBar(
                                         Icons.Default.KeyboardArrowUp
                                     },
                                     contentDescription = null,
-                                    tint = TurquoiseTeal,
+                                    tint = colors.brandTeal,
                                     modifier = Modifier.size(18.dp)
                                 )
                             }
@@ -1503,7 +1683,7 @@ private fun OrderBottomActionBar(
                                     .verticalScroll(rememberScrollState()),
                                 verticalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
-                                HorizontalDivider(color = Color(0xFFD6E3EC))
+                                HorizontalDivider(color = colors.cardBorder)
                                 selectedItems.forEach { item ->
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
@@ -1513,7 +1693,7 @@ private fun OrderBottomActionBar(
                                         Text(
                                             text = "${item.quantity}× ${item.product.name}",
                                             style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
-                                            color = ColoplastBlue,
+                                            color = colors.primaryText,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
                                             modifier = Modifier.weight(1f)
@@ -1525,7 +1705,7 @@ private fun OrderBottomActionBar(
                                             Icon(
                                                 imageVector = Icons.Default.Clear,
                                                 contentDescription = "Retirer",
-                                                tint = Color.Gray,
+                                                tint = colors.secondaryText,
                                                 modifier = Modifier.size(14.dp)
                                             )
                                         }
@@ -1544,7 +1724,10 @@ private fun OrderBottomActionBar(
                     .fillMaxWidth()
                     .height(48.dp),
                 shape = RoundedCornerShape(12.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = EmeraldGreen)
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = colors.solidEmeraldBg(),
+                    contentColor = Color.White
+                )
             ) {
                 Icon(
                     imageVector = Icons.Default.Description,
@@ -1574,19 +1757,19 @@ private fun OrderBottomActionBar(
                     modifier = Modifier.weight(1f),
                     shape = RoundedCornerShape(10.dp),
                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
-                    border = BorderStroke(1.dp, TurquoiseTeal)
+                    border = BorderStroke(1.dp, colors.brandTeal)
                 ) {
                     Icon(
                         imageVector = Icons.Default.ContentCopy,
                         contentDescription = null,
-                        tint = TurquoiseTeal,
+                        tint = colors.brandTeal,
                         modifier = Modifier.size(16.dp)
                     )
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(
                         text = "Copier texte",
                         style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                        color = ColoplastBlue,
+                        color = colors.brandNavy,
                         maxLines = 1
                     )
                 }
@@ -1597,19 +1780,19 @@ private fun OrderBottomActionBar(
                     modifier = Modifier.weight(1f),
                     shape = RoundedCornerShape(10.dp),
                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
-                    border = BorderStroke(1.dp, ColoplastBlue)
+                    border = BorderStroke(1.dp, colors.brandNavy)
                 ) {
                     Icon(
                         imageVector = Icons.Default.Email,
                         contentDescription = null,
-                        tint = ColoplastBlue,
+                        tint = colors.brandNavy,
                         modifier = Modifier.size(16.dp)
                     )
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(
                         text = "E-mail",
                         style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                        color = ColoplastBlue,
+                        color = colors.brandNavy,
                         maxLines = 1
                     )
                 }
@@ -1620,6 +1803,7 @@ private fun OrderBottomActionBar(
 
 @Composable
 private fun StomaProductCard(
+    colors: ClinicalColors,
     product: StomaProduct,
     quantity: Int,
     isSelected: Boolean,
@@ -1630,8 +1814,8 @@ private fun StomaProductCard(
     onEdit: () -> Unit,
     onDelete: () -> Unit
 ) {
-    val borderColor = if (isSelected) TurquoiseTeal else MaterialTheme.colorScheme.outlineVariant
-    val bgColor = if (isSelected) SoftTealBg else MaterialTheme.colorScheme.surface
+    val borderColor = if (isSelected) colors.brandTeal else colors.cardBorder
+    val bgColor = if (isSelected) colors.softTealContainer else colors.cardSurface
     var showMenu by remember { mutableStateOf(false) }
 
     Card(
@@ -1658,10 +1842,10 @@ private fun StomaProductCard(
                     modifier = Modifier
                         .size(24.dp)
                         .clip(CircleShape)
-                        .background(if (isSelected) TurquoiseTeal else Color.Transparent)
+                        .background(if (isSelected) colors.solidTealBg() else Color.Transparent)
                         .border(
                             1.5.dp,
-                            if (isSelected) TurquoiseTeal else Color(0xFFB0C4D0),
+                            if (isSelected) colors.brandTeal else colors.cardBorder,
                             CircleShape
                         ),
                     contentAlignment = Alignment.Center
@@ -1676,19 +1860,26 @@ private fun StomaProductCard(
                     }
                 }
 
-                // Category Avatar Pill
-                val avatarColor = when {
-                    product.category.startsWith("Mio") -> ColoplastBlue
+                // Category Avatar Pill (solid background with crisp white label)
+                val avatarBgColor = when {
+                    product.category.startsWith("Mio") -> colors.solidNavyBg()
                     product.category.startsWith("Brava® Support") -> Color(0xFF0077A8)
-                    product.category.startsWith("Brava®") -> TurquoiseTeal
-                    product.category.startsWith("Compresses") -> EmeraldGreen
+                    product.category.startsWith("Brava®") -> colors.solidTealBg()
+                    product.category.startsWith("Autres") || product.category.startsWith("Compresses") -> colors.solidEmeraldBg()
                     else -> Color(0xFF546E7A)
+                }
+                val avatarTextColor = when {
+                    product.category.startsWith("Mio") -> colors.brandNavy
+                    product.category.startsWith("Brava® Support") -> if (colors.isDark) Color(0xFF64B5F6) else Color(0xFF0077A8)
+                    product.category.startsWith("Brava®") -> colors.brandTeal
+                    product.category.startsWith("Autres") || product.category.startsWith("Compresses") -> colors.brandEmerald
+                    else -> colors.secondaryText
                 }
                 val avatarLabel = when {
                     product.category.startsWith("Mio") -> "Click"
                     product.category.startsWith("Brava® Support") -> "Supp"
                     product.category.startsWith("Brava®") -> "Brava"
-                    product.category.startsWith("Compresses") -> "Cmp"
+                    product.category.startsWith("Autres") || product.category.startsWith("Compresses") -> "Soin"
                     else -> "Autre"
                 }
 
@@ -1696,7 +1887,7 @@ private fun StomaProductCard(
                     modifier = Modifier
                         .size(42.dp)
                         .clip(RoundedCornerShape(10.dp))
-                        .background(avatarColor),
+                        .background(avatarBgColor),
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
@@ -1711,11 +1902,11 @@ private fun StomaProductCard(
                 Column(modifier = Modifier.weight(1f)) {
                     Surface(
                         shape = RoundedCornerShape(8.dp),
-                        color = avatarColor.copy(alpha = 0.12f)
+                        color = avatarTextColor.copy(alpha = 0.14f)
                     ) {
                         Text(
                             text = product.category,
-                            color = avatarColor,
+                            color = avatarTextColor,
                             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                             modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
                             maxLines = 1,
@@ -1726,7 +1917,7 @@ private fun StomaProductCard(
                     Text(
                         text = product.name,
                         style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                        color = MaterialTheme.colorScheme.onSurface,
+                        color = colors.primaryText,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -1734,7 +1925,7 @@ private fun StomaProductCard(
                         Text(
                             text = product.detail,
                             style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
-                            color = TurquoiseTeal,
+                            color = colors.brandTeal,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
@@ -1742,7 +1933,7 @@ private fun StomaProductCard(
                     Text(
                         text = "Réf. ${product.ref} • GTIN ${product.gtin}",
                         style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = colors.secondaryText
                     )
                 }
 
@@ -1755,7 +1946,7 @@ private fun StomaProductCard(
                         Icon(
                             imageVector = Icons.Default.MoreVert,
                             contentDescription = "Options de l'article",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            tint = colors.secondaryText,
                             modifier = Modifier.size(18.dp)
                         )
                     }
@@ -1766,7 +1957,7 @@ private fun StomaProductCard(
                         DropdownMenuItem(
                             text = { Text("Modifier l'article") },
                             leadingIcon = {
-                                Icon(Icons.Default.Edit, contentDescription = null, tint = ColoplastBlue)
+                                Icon(Icons.Default.Edit, contentDescription = null, tint = colors.brandNavy)
                             },
                             onClick = {
                                 showMenu = false
@@ -1799,8 +1990,8 @@ private fun StomaProductCard(
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier
-                            .background(Color.White, RoundedCornerShape(10.dp))
-                            .border(1.dp, TurquoiseTeal, RoundedCornerShape(10.dp))
+                            .background(colors.cardSurface, RoundedCornerShape(10.dp))
+                            .border(1.dp, colors.brandTeal, RoundedCornerShape(10.dp))
                             .padding(horizontal = 2.dp, vertical = 2.dp)
                     ) {
                         IconButton(
@@ -1810,13 +2001,13 @@ private fun StomaProductCard(
                             Icon(
                                 imageVector = Icons.Default.Remove,
                                 contentDescription = "Moins",
-                                tint = ColoplastBlue,
+                                tint = colors.brandNavy,
                                 modifier = Modifier.size(16.dp)
                             )
                         }
                         Surface(
                             shape = RoundedCornerShape(6.dp),
-                            color = SoftBlueBg,
+                            color = colors.softBlueContainer,
                             modifier = Modifier
                                 .clip(RoundedCornerShape(6.dp))
                                 .clickable { onEditExactQty() }
@@ -1824,7 +2015,7 @@ private fun StomaProductCard(
                             Text(
                                 text = "$quantity boîte${if (quantity > 1) "s" else ""}",
                                 style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                                color = ColoplastBlue,
+                                color = colors.brandNavy,
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
                             )
                         }
@@ -1835,7 +2026,7 @@ private fun StomaProductCard(
                             Icon(
                                 imageVector = Icons.Default.Add,
                                 contentDescription = "Plus",
-                                tint = ColoplastBlue,
+                                tint = colors.brandNavy,
                                 modifier = Modifier.size(16.dp)
                             )
                         }
@@ -1848,6 +2039,7 @@ private fun StomaProductCard(
 
 @Composable
 private fun StomaOrderHistoryTab(
+    colors: ClinicalColors,
     orders: List<StomaOrderHistoryEntry>,
     isBusy: Boolean,
     onReorder: (StomaOrderHistoryEntry) -> Unit,
@@ -1866,7 +2058,8 @@ private fun StomaOrderHistoryTab(
         ) {
             Card(
                 shape = RoundedCornerShape(16.dp),
-                colors = CardDefaults.cardColors(containerColor = SoftBlueBg),
+                colors = CardDefaults.cardColors(containerColor = colors.softBlueContainer),
+                border = BorderStroke(1.dp, colors.cardBorder),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(
@@ -1877,18 +2070,18 @@ private fun StomaOrderHistoryTab(
                     Icon(
                         imageVector = Icons.Default.History,
                         contentDescription = null,
-                        tint = TurquoiseTeal,
+                        tint = colors.brandTeal,
                         modifier = Modifier.size(40.dp)
                     )
                     Text(
                         text = "Aucune commande enregistrée",
                         style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                        color = ColoplastBlue
+                        color = colors.brandNavy
                     )
                     Text(
                         text = "Vos bons de commande PDF, e-mails et messages copiés apparaîtront ici pour être recommandés en 1 clic.",
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = colors.secondaryText
                     )
                 }
             }
@@ -1902,12 +2095,12 @@ private fun StomaOrderHistoryTab(
             .padding(horizontal = 16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        item { Spacer(modifier = Modifier.height(2.dp)) }
+        item(key = "history_top_spacer") { Spacer(modifier = Modifier.height(2.dp)) }
         items(orders, key = { it.id }) { entry ->
             Card(
                 shape = RoundedCornerShape(16.dp),
-                colors = CardDefaults.cardColors(containerColor = Color.White),
-                border = BorderStroke(1.dp, Color(0xFFDCE6EE)),
+                colors = CardDefaults.cardColors(containerColor = colors.cardSurface),
+                border = BorderStroke(1.dp, colors.cardBorder),
                 elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
@@ -1924,22 +2117,22 @@ private fun StomaOrderHistoryTab(
                             Text(
                                 text = dateFormat.format(Date(entry.timestamp)),
                                 style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                                color = ColoplastBlue
+                                color = colors.brandNavy
                             )
                             Text(
                                 text = entry.patientName.ifBlank { "Patient non renseigné" },
                                 style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                color = colors.secondaryText
                             )
                         }
                         Surface(
                             shape = RoundedCornerShape(10.dp),
-                            color = EmeraldGreen.copy(alpha = 0.12f)
+                            color = colors.brandEmerald.copy(alpha = 0.14f)
                         ) {
                             Text(
                                 text = "${entry.totalBoxes} boîte${if (entry.totalBoxes > 1) "s" else ""}",
                                 style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                                color = EmeraldGreen,
+                                color = colors.brandEmerald,
                                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                             )
                         }
@@ -1948,19 +2141,19 @@ private fun StomaOrderHistoryTab(
                     if (!entry.notes.isNullOrBlank()) {
                         Surface(
                             shape = RoundedCornerShape(8.dp),
-                            color = SoftBlueBg,
+                            color = colors.softBlueContainer,
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Text(
                                 text = "Note : ${entry.notes}",
                                 style = MaterialTheme.typography.bodySmall,
-                                color = ColoplastBlue,
+                                color = colors.brandNavy,
                                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
                             )
                         }
                     }
 
-                    HorizontalDivider(color = Color(0xFFEDF2F7))
+                    HorizontalDivider(color = colors.cardBorder)
 
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         entry.items.forEach { item ->
@@ -1972,7 +2165,7 @@ private fun StomaOrderHistoryTab(
                                 Text(
                                     text = "${item.quantity}× ${item.name}",
                                     style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
-                                    color = MaterialTheme.colorScheme.onSurface,
+                                    color = colors.primaryText,
                                     modifier = Modifier.weight(1f),
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
@@ -1980,13 +2173,13 @@ private fun StomaOrderHistoryTab(
                                 Text(
                                     text = "Réf. ${item.ref}",
                                     style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
-                                    color = TurquoiseTeal
+                                    color = colors.brandTeal
                                 )
                             }
                         }
                     }
 
-                    HorizontalDivider(color = Color(0xFFEDF2F7))
+                    HorizontalDivider(color = colors.cardBorder)
 
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -1996,7 +2189,10 @@ private fun StomaOrderHistoryTab(
                         Button(
                             onClick = { onReorder(entry) },
                             enabled = !isBusy,
-                            colors = ButtonDefaults.buttonColors(containerColor = ColoplastBlue),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = colors.solidNavyBg(),
+                                contentColor = Color.White
+                            ),
                             shape = RoundedCornerShape(10.dp),
                             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
                             modifier = Modifier.weight(1.3f)
@@ -2019,18 +2215,18 @@ private fun StomaOrderHistoryTab(
                             onClick = { onSharePdf(entry) },
                             enabled = !isBusy,
                             shape = RoundedCornerShape(10.dp),
-                            border = BorderStroke(1.dp, EmeraldGreen),
+                            border = BorderStroke(1.dp, colors.brandEmerald),
                             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
                             modifier = Modifier.weight(0.9f)
                         ) {
                             Icon(
                                 imageVector = Icons.Default.Description,
                                 contentDescription = null,
-                                tint = EmeraldGreen,
+                                tint = colors.brandEmerald,
                                 modifier = Modifier.size(15.dp)
                             )
                             Spacer(modifier = Modifier.width(4.dp))
-                            Text("PDF", fontSize = 12.sp, color = EmeraldGreen, fontWeight = FontWeight.SemiBold)
+                            Text("PDF", fontSize = 12.sp, color = colors.brandEmerald, fontWeight = FontWeight.SemiBold)
                         }
 
                         IconButton(
@@ -2040,7 +2236,7 @@ private fun StomaOrderHistoryTab(
                             Icon(
                                 imageVector = Icons.Default.ContentCopy,
                                 contentDescription = "Copier",
-                                tint = TurquoiseTeal,
+                                tint = colors.brandTeal,
                                 modifier = Modifier.size(18.dp)
                             )
                         }
@@ -2060,12 +2256,13 @@ private fun StomaOrderHistoryTab(
                 }
             }
         }
-        item { Spacer(modifier = Modifier.height(16.dp)) }
+        item(key = "history_bottom_spacer") { Spacer(modifier = Modifier.height(16.dp)) }
     }
 }
 
 @Composable
 private fun ExactQuantityDialog(
+    colors: ClinicalColors,
     productName: String,
     initialQty: Int,
     onDismiss: () -> Unit,
@@ -2086,7 +2283,7 @@ private fun ExactQuantityDialog(
                 Text(
                     text = productName,
                     style = MaterialTheme.typography.bodyMedium,
-                    color = ColoplastBlue
+                    color = colors.brandNavy
                 )
                 OutlinedTextField(
                     value = qtyText,
@@ -2099,8 +2296,8 @@ private fun ExactQuantityDialog(
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(10.dp),
                     colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = TurquoiseTeal,
-                        focusedLabelColor = TurquoiseTeal
+                        focusedBorderColor = colors.brandTeal,
+                        focusedLabelColor = colors.brandTeal
                     )
                 )
             }
@@ -2111,7 +2308,10 @@ private fun ExactQuantityDialog(
                     val parsed = qtyText.toIntOrNull() ?: 0
                     onConfirm(parsed.coerceIn(0, 99))
                 },
-                colors = ButtonDefaults.buttonColors(containerColor = ColoplastBlue)
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = colors.solidNavyBg(),
+                    contentColor = Color.White
+                )
             ) {
                 Text("Valider")
             }
@@ -2126,27 +2326,33 @@ private fun ExactQuantityDialog(
 
 @Composable
 private fun StomaProductEditDialog(
+    colors: ClinicalColors,
     initialProduct: StomaProduct?,
     existingCategories: List<String>,
     onDismiss: () -> Unit,
     onSave: (StomaProduct) -> Unit
 ) {
     var name by remember { mutableStateOf(initialProduct?.name ?: "") }
-    var category by remember { mutableStateOf(initialProduct?.category ?: "Mio Click - Fermée 2 pièces") }
+    var category by remember { mutableStateOf(initialProduct?.category ?: "Mio Click 50mm - Poches fermées") }
     var detail by remember { mutableStateOf(initialProduct?.detail ?: "") }
     var ref by remember { mutableStateOf(initialProduct?.ref ?: "") }
     var gtin by remember { mutableStateOf(initialProduct?.gtin ?: "") }
 
-    val defaultCategorySuggestions = listOf(
-        "Mio Click - Fermée 2 pièces",
-        "Mio Click - Vidable 2 pièces",
-        "Brava® Support Plus",
-        "Brava®",
-        "Compresses",
-        "Soins & Pansements",
-        "Autre"
-    )
-    val allCategorySuggestions = (existingCategories + defaultCategorySuggestions).distinct()
+    val defaultCategorySuggestions = remember {
+        listOf(
+            "Mio Click 50mm - Poches fermées",
+            "Mio Click 50mm - Supports",
+            "Brava® Support Plus",
+            "Brava® - Prévenir les fuites",
+            "Brava® - Protéger la peau",
+            "Brava® - Faciliter le quotidien",
+            "Autres & Compresses",
+            "Autre"
+        )
+    }
+    val allCategorySuggestions = remember(existingCategories) {
+        (existingCategories + defaultCategorySuggestions).distinct()
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -2167,7 +2373,7 @@ private fun StomaProductEditDialog(
                     value = name,
                     onValueChange = { name = it },
                     label = { Text("Désignation / Nom *") },
-                    placeholder = { Text("Ex: Poche fermée maxi 60mm") },
+                    placeholder = { Text("Ex: Poche fermée grise Maxi 50mm") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(10.dp)
@@ -2177,7 +2383,7 @@ private fun StomaProductEditDialog(
                     value = category,
                     onValueChange = { category = it },
                     label = { Text("Catégorie *") },
-                    placeholder = { Text("Ex: Mio Click, Brava, Soins…") },
+                    placeholder = { Text("Ex: Mio Click 50mm, Brava®…") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(10.dp)
@@ -2187,7 +2393,7 @@ private fun StomaProductEditDialog(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    items(allCategorySuggestions) { cat ->
+                    items(allCategorySuggestions, key = { it }) { cat ->
                         FilterChip(
                             selected = category == cat,
                             onClick = { category = cat },
@@ -2201,7 +2407,7 @@ private fun StomaProductEditDialog(
                     value = detail,
                     onValueChange = { detail = it },
                     label = { Text("Détails / Format (facultatif)") },
-                    placeholder = { Text("Ex: Anneau 60mm / Boîte de 30") },
+                    placeholder = { Text("Ex: Anneau 50mm / Maxi 530ml · Boîte de 30") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(10.dp)
@@ -2211,7 +2417,7 @@ private fun StomaProductEditDialog(
                     value = ref,
                     onValueChange = { ref = it },
                     label = { Text("Référence fabricant (facultatif)") },
-                    placeholder = { Text("Ex: 114229") },
+                    placeholder = { Text("Ex: 114139") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(10.dp)
@@ -2221,7 +2427,7 @@ private fun StomaProductEditDialog(
                     value = gtin,
                     onValueChange = { gtin = it },
                     label = { Text("Code GTIN / CIP / ACL (facultatif)") },
-                    placeholder = { Text("Ex: 5701780170109") },
+                    placeholder = { Text("Ex: 5701780170079") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(10.dp)
@@ -2250,7 +2456,10 @@ private fun StomaProductEditDialog(
                     onSave(newProduct)
                 },
                 enabled = name.isNotBlank(),
-                colors = ButtonDefaults.buttonColors(containerColor = ColoplastBlue)
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = colors.solidNavyBg(),
+                    contentColor = Color.White
+                )
             ) {
                 Text(if (initialProduct == null) "Ajouter" else "Enregistrer")
             }

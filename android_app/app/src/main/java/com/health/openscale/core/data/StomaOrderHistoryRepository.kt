@@ -100,8 +100,12 @@ internal object StomaCustomPresetStore {
 
 @Singleton
 class StomaOrderHistoryRepository @Inject constructor(
-    @ApplicationContext private val context: Context
+    @param:ApplicationContext private val context: Context
 ) {
+    companion object {
+        private val FILE_LOCK = Any()
+    }
+
     private val historyFile: File
         get() = File(context.filesDir, "stoma_order_history.json")
 
@@ -117,7 +121,7 @@ class StomaOrderHistoryRepository @Inject constructor(
     }
 
     @Synchronized
-    fun loadOrders(): List<StomaOrderHistoryEntry> {
+    fun loadOrders(): List<StomaOrderHistoryEntry> = synchronized(FILE_LOCK) {
         val loaded = try {
             if (!historyFile.exists()) {
                 emptyList()
@@ -173,7 +177,7 @@ class StomaOrderHistoryRepository @Inject constructor(
             emptyList()
         }
         _ordersFlow.value = loaded
-        return loaded
+        return@synchronized loaded
     }
 
     @Synchronized
@@ -181,7 +185,7 @@ class StomaOrderHistoryRepository @Inject constructor(
         patientName: String,
         notes: String?,
         items: List<StomaOrderItemRecord>
-    ): StomaOrderHistoryEntry {
+    ): StomaOrderHistoryEntry = synchronized(FILE_LOCK) {
         val validItems = items
             .filter { it.quantity > 0 }
             .map { item ->
@@ -204,20 +208,24 @@ class StomaOrderHistoryRepository @Inject constructor(
         val updated = (listOf(entry) + _ordersFlow.value).sortedByDescending { it.timestamp }
         saveOrdersInternal(updated)
         _ordersFlow.value = updated
-        return entry
+        return@synchronized entry
     }
 
     @Synchronized
     fun deleteOrder(orderId: String) {
-        val updated = _ordersFlow.value.filterNot { it.id == orderId }
-        saveOrdersInternal(updated)
-        _ordersFlow.value = updated
+        synchronized(FILE_LOCK) {
+            val updated = _ordersFlow.value.filterNot { it.id == orderId }
+            saveOrdersInternal(updated)
+            _ordersFlow.value = updated
+        }
     }
 
     @Synchronized
     fun clearHistory() {
-        saveOrdersInternal(emptyList())
-        _ordersFlow.value = emptyList()
+        synchronized(FILE_LOCK) {
+            saveOrdersInternal(emptyList())
+            _ordersFlow.value = emptyList()
+        }
     }
 
     @Synchronized
@@ -243,39 +251,41 @@ class StomaOrderHistoryRepository @Inject constructor(
     }
 
     private fun saveOrdersInternal(entries: List<StomaOrderHistoryEntry>) {
-        try {
-            val jsonArray = JSONArray()
-            for (entry in entries) {
-                val itemsArray = JSONArray()
-                for (item in entry.items) {
-                    val itemObj = JSONObject().apply {
-                        put("productId", item.productId)
-                        put("ref", item.ref)
-                        put("name", item.name)
-                        put("detail", item.detail)
-                        put("gtin", item.gtin)
-                        put("quantity", item.quantity)
+        synchronized(FILE_LOCK) {
+            try {
+                val jsonArray = JSONArray()
+                for (entry in entries) {
+                    val itemsArray = JSONArray()
+                    for (item in entry.items) {
+                        val itemObj = JSONObject().apply {
+                            put("productId", item.productId)
+                            put("ref", item.ref)
+                            put("name", item.name)
+                            put("detail", item.detail)
+                            put("gtin", item.gtin)
+                            put("quantity", item.quantity)
+                        }
+                        itemsArray.put(itemObj)
                     }
-                    itemsArray.put(itemObj)
-                }
-                val entryObj = JSONObject().apply {
-                    put("id", entry.id)
-                    put("timestamp", entry.timestamp)
-                    put("patientName", entry.patientName)
-                    if (entry.notes != null) {
-                        put("notes", entry.notes)
-                    } else {
-                        put("notes", JSONObject.NULL)
+                    val entryObj = JSONObject().apply {
+                        put("id", entry.id)
+                        put("timestamp", entry.timestamp)
+                        put("patientName", entry.patientName)
+                        if (entry.notes != null) {
+                            put("notes", entry.notes)
+                        } else {
+                            put("notes", JSONObject.NULL)
+                        }
+                        put("items", itemsArray)
+                        put("totalBoxes", entry.totalBoxes)
                     }
-                    put("items", itemsArray)
-                    put("totalBoxes", entry.totalBoxes)
+                    jsonArray.put(entryObj)
                 }
-                jsonArray.put(entryObj)
+                val tempFile = File(context.filesDir, "stoma_order_history.json.tmp")
+                writeTextAtomically(historyFile, tempFile, jsonArray.toString(2))
+            } catch (e: Exception) {
+                e.printStackTrace()
             }
-            val tempFile = File(context.filesDir, "stoma_order_history.json.tmp")
-            writeTextAtomically(historyFile, tempFile, jsonArray.toString(2))
-        } catch (e: Exception) {
-            e.printStackTrace()
         }
     }
 }

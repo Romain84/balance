@@ -23,8 +23,12 @@ import javax.inject.Singleton
 
 @Singleton
 class StomaProductRepository @Inject constructor(
-    @ApplicationContext private val context: Context
+    @param:ApplicationContext private val context: Context
 ) {
+    companion object {
+        private val FILE_LOCK = Any()
+    }
+
     private val file: File
         get() = File(context.filesDir, "stoma_catalog.json")
 
@@ -43,7 +47,7 @@ class StomaProductRepository @Inject constructor(
     }
 
     @Synchronized
-    fun loadProducts(): List<StomaProduct> {
+    fun loadProducts(): List<StomaProduct> = synchronized(FILE_LOCK) {
         val loaded = try {
             if (file.exists()) {
                 val jsonStr = file.readText(Charsets.UTF_8)
@@ -105,46 +109,52 @@ class StomaProductRepository @Inject constructor(
             StomaCatalog.DEFAULT_PRODUCTS
         }
         _products.value = loaded
-        return loaded
+        return@synchronized loaded
     }
 
     @Synchronized
     fun saveProducts(list: List<StomaProduct>) {
-        val normalized = list.map { StomaCatalog.normalizeProduct(it) }
-        saveInternal(normalized)
-        _products.value = normalized
+        synchronized(FILE_LOCK) {
+            val normalized = list.map { StomaCatalog.normalizeProduct(it) }
+            saveInternal(normalized)
+            _products.value = normalized
+        }
     }
 
     private fun saveInternal(list: List<StomaProduct>) {
-        try {
-            val jsonArray = JSONArray()
-            for (p in list) {
-                val obj = JSONObject().apply {
-                    put("id", p.id)
-                    put("ref", p.ref)
-                    put("name", p.name)
-                    put("detail", p.detail)
-                    put("gtin", p.gtin)
-                    put("category", p.category)
-                    put("defaultQty", p.defaultQty)
-                    put("monthlyPresetQty", p.monthlyPresetQty)
-                    put("weeklyPresetQty", p.weeklyPresetQty)
+        synchronized(FILE_LOCK) {
+            try {
+                val jsonArray = JSONArray()
+                for (p in list) {
+                    val obj = JSONObject().apply {
+                        put("id", p.id)
+                        put("ref", p.ref)
+                        put("name", p.name)
+                        put("detail", p.detail)
+                        put("gtin", p.gtin)
+                        put("category", p.category)
+                        put("defaultQty", p.defaultQty)
+                        put("monthlyPresetQty", p.monthlyPresetQty)
+                        put("weeklyPresetQty", p.weeklyPresetQty)
+                    }
+                    jsonArray.put(obj)
                 }
-                jsonArray.put(obj)
+                val tempFile = File(context.filesDir, "stoma_catalog.json.tmp")
+                writeTextAtomically(file, tempFile, jsonArray.toString(2))
+            } catch (e: Exception) {
+                e.printStackTrace()
             }
-            val tempFile = File(context.filesDir, "stoma_catalog.json.tmp")
-            writeTextAtomically(file, tempFile, jsonArray.toString(2))
-        } catch (e: Exception) {
-            e.printStackTrace()
         }
     }
 
     private fun writeCatalogVersionMarker() {
-        try {
-            val temp = File(context.filesDir, "stoma_catalog_version.tmp")
-            writeTextAtomically(versionFile, temp, StomaCatalog.CATALOG_VERSION)
-        } catch (e: Exception) {
-            e.printStackTrace()
+        synchronized(FILE_LOCK) {
+            try {
+                val temp = File(context.filesDir, "stoma_catalog_version.tmp")
+                writeTextAtomically(versionFile, temp, StomaCatalog.CATALOG_VERSION)
+            } catch (e: Exception) {
+                e.printStackTrace()
+            }
         }
     }
 
@@ -153,13 +163,13 @@ class StomaProductRepository @Inject constructor(
      * while preserving any custom products created by the patient.
      */
     @Synchronized
-    fun upgradeCatalogToV2IfNeeded(): Boolean {
+    fun upgradeCatalogToV2IfNeeded(): Boolean = synchronized(FILE_LOCK) {
         val currentVersion = try {
             if (versionFile.exists()) versionFile.readText(Charsets.UTF_8).trim() else ""
         } catch (_: Exception) {
             ""
         }
-        if (currentVersion == StomaCatalog.CATALOG_VERSION) return false
+        if (currentVersion == StomaCatalog.CATALOG_VERSION) return@synchronized false
 
         val current = _products.value
         val defaultIds = StomaCatalog.DEFAULT_PRODUCTS.map { it.id }.toSet()
@@ -169,35 +179,47 @@ class StomaProductRepository @Inject constructor(
         val upgraded = StomaCatalog.DEFAULT_PRODUCTS + customProducts
         saveProducts(upgraded)
         writeCatalogVersionMarker()
-        return true
+        return@synchronized true
     }
 
+    @Synchronized
     fun addProduct(product: StomaProduct) {
-        val current = _products.value.toMutableList()
-        current.add(StomaCatalog.normalizeProduct(product))
-        saveProducts(current)
-    }
-
-    fun updateProduct(product: StomaProduct) {
-        val normalized = StomaCatalog.normalizeProduct(product)
-        val current = _products.value.toMutableList()
-        val index = current.indexOfFirst { it.id == normalized.id }
-        if (index >= 0) {
-            current[index] = normalized
-        } else {
-            current.add(normalized)
+        synchronized(FILE_LOCK) {
+            val current = _products.value.toMutableList()
+            current.add(StomaCatalog.normalizeProduct(product))
+            saveProducts(current)
         }
-        saveProducts(current)
     }
 
+    @Synchronized
+    fun updateProduct(product: StomaProduct) {
+        synchronized(FILE_LOCK) {
+            val normalized = StomaCatalog.normalizeProduct(product)
+            val current = _products.value.toMutableList()
+            val index = current.indexOfFirst { it.id == normalized.id }
+            if (index >= 0) {
+                current[index] = normalized
+            } else {
+                current.add(normalized)
+            }
+            saveProducts(current)
+        }
+    }
+
+    @Synchronized
     fun deleteProduct(productId: String) {
-        val current = _products.value.filterNot { it.id == productId }
-        saveProducts(current)
+        synchronized(FILE_LOCK) {
+            val current = _products.value.filterNot { it.id == productId }
+            saveProducts(current)
+        }
     }
 
+    @Synchronized
     fun resetToDefaults() {
-        saveProducts(StomaCatalog.DEFAULT_PRODUCTS)
-        writeCatalogVersionMarker()
+        synchronized(FILE_LOCK) {
+            saveProducts(StomaCatalog.DEFAULT_PRODUCTS)
+            writeCatalogVersionMarker()
+        }
     }
 
     fun saveCustomPreset(quantities: Map<String, Int>) {

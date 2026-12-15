@@ -9,8 +9,10 @@
  */
 package com.health.openscale.ui.screen.overview
 
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -40,6 +42,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -49,6 +52,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.health.openscale.core.stoma.ClinicalHydrationStatus
 import com.health.openscale.core.stoma.DailyStomaSummary
+import com.health.openscale.ui.theme.clinicalColors
 import java.util.Locale
 
 @Composable
@@ -61,15 +65,21 @@ fun StomaHydrationLiveCard(
     onToggleNotification: (Boolean) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val colors = clinicalColors()
     val targetMl = summary.targetWaterMl.coerceAtLeast(1)
     val currentMl = summary.totalWaterMl
     val progress = (currentMl.toFloat() / targetMl).coerceIn(0f, 1f)
+    val animatedProgress by animateFloatAsState(
+        targetValue = progress,
+        animationSpec = tween(durationMillis = 450),
+        label = "stoma_hydration_progress"
+    )
     val pct = (progress * 100).toInt()
 
-    val statusColor = when (summary.clinicalStatus) {
-        ClinicalHydrationStatus.OPTIMAL -> Color(0xFF1A8B55) // Emerald Green
-        ClinicalHydrationStatus.WARNING -> Color(0xFFF57C00) // Amber / Orange
-        ClinicalHydrationStatus.CRITICAL -> Color(0xFFD32F2F) // Red
+    val (statusBg, statusBorder, statusFg) = when (summary.clinicalStatus) {
+        ClinicalHydrationStatus.OPTIMAL -> Triple(colors.optimalBg, colors.optimalBorder, colors.optimalFg)
+        ClinicalHydrationStatus.WARNING -> Triple(colors.warningBg, colors.warningBorder, colors.warningFg)
+        ClinicalHydrationStatus.CRITICAL -> Triple(colors.criticalBg, colors.criticalBorder, colors.criticalFg)
     }
 
     val statusBadge = when (summary.clinicalStatus) {
@@ -90,10 +100,9 @@ fun StomaHydrationLiveCard(
     Card(
         modifier = modifier.fillMaxWidth(),
         shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(
-            containerColor = Color(0xFFF0F7F9)
-        ),
-        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
+        colors = CardDefaults.cardColors(containerColor = colors.softTealContainer),
+        border = BorderStroke(1.dp, colors.cardBorder.copy(alpha = 0.6f)),
+        elevation = CardDefaults.cardElevation(defaultElevation = if (colors.isDark) 0.dp else 2.dp)
     ) {
         Column(
             modifier = Modifier.padding(14.dp),
@@ -113,7 +122,7 @@ fun StomaHydrationLiveCard(
                         modifier = Modifier
                             .size(32.dp)
                             .clip(CircleShape)
-                            .background(Color(0xFF009DA8)),
+                            .background(colors.brandTeal),
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
@@ -125,24 +134,24 @@ fun StomaHydrationLiveCard(
                         Text(
                             text = "Hydratation & Stomie",
                             style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                            color = Color(0xFF00365B)
+                            color = colors.brandNavy
                         )
                         Text(
                             text = "Suivi en direct au fil de l'eau",
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = colors.secondaryText
                         )
                     }
                 }
 
                 Surface(
                     shape = RoundedCornerShape(12.dp),
-                    color = statusColor.copy(alpha = 0.12f),
-                    border = androidx.compose.foundation.BorderStroke(1.dp, statusColor.copy(alpha = 0.3f))
+                    color = statusBg,
+                    border = BorderStroke(1.dp, statusBorder.copy(alpha = 0.7f))
                 ) {
                     Text(
                         text = statusBadge,
-                        color = statusColor,
+                        color = statusFg,
                         style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                     )
@@ -152,7 +161,8 @@ fun StomaHydrationLiveCard(
             // Hydration Progress Section
             Surface(
                 shape = RoundedCornerShape(12.dp),
-                color = Color.White,
+                color = colors.cardSurface,
+                border = BorderStroke(1.dp, colors.cardBorder.copy(alpha = 0.45f)),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(modifier = Modifier.padding(12.dp)) {
@@ -164,25 +174,25 @@ fun StomaHydrationLiveCard(
                         Text(
                             text = "Eau bue aujourd'hui :",
                             style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
-                            color = Color(0xFF263238)
+                            color = colors.primaryText
                         )
                         Text(
                             text = "${String.format(Locale.FRANCE, "%.2f", currentMl / 1000.0)} L / ${String.format(Locale.FRANCE, "%.2f", targetMl / 1000.0)} L ($pct%)",
                             style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                            color = Color(0xFF0077A8)
+                            color = colors.brandTeal
                         )
                     }
 
                     Spacer(modifier = Modifier.height(8.dp))
 
                     LinearProgressIndicator(
-                        progress = { progress },
+                        progress = { animatedProgress },
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(10.dp)
                             .clip(RoundedCornerShape(5.dp)),
-                        color = Color(0xFF009DA8),
-                        trackColor = Color(0xFFE0F2F1)
+                        color = colors.brandTeal,
+                        trackColor = colors.softTealContainer
                     )
 
                     Spacer(modifier = Modifier.height(10.dp))
@@ -197,7 +207,8 @@ fun StomaHydrationLiveCard(
                             modifier = Modifier.weight(1f),
                             shape = RoundedCornerShape(10.dp),
                             colors = ButtonDefaults.buttonColors(
-                                containerColor = Color(0xFF009DA8)
+                                containerColor = colors.brandTeal,
+                                contentColor = if (colors.isDark) Color(0xFF00292D) else Color.White
                             )
                         ) {
                             Text("+250 ml 💧", fontWeight = FontWeight.Bold)
@@ -208,7 +219,8 @@ fun StomaHydrationLiveCard(
                             modifier = Modifier.weight(1f),
                             shape = RoundedCornerShape(10.dp),
                             colors = ButtonDefaults.buttonColors(
-                                containerColor = Color(0xFF0077A8)
+                                containerColor = if (colors.isDark) colors.brandNavy else Color(0xFF0077A8),
+                                contentColor = if (colors.isDark) Color(0xFF00263F) else Color.White
                             )
                         ) {
                             Text("+500 ml 🥤", fontWeight = FontWeight.Bold)
@@ -225,7 +237,8 @@ fun StomaHydrationLiveCard(
                 // Card Poche seule
                 Surface(
                     shape = RoundedCornerShape(12.dp),
-                    color = Color.White,
+                    color = colors.cardSurface,
+                    border = BorderStroke(1.dp, colors.cardBorder.copy(alpha = 0.45f)),
                     modifier = Modifier.weight(1f)
                 ) {
                     Column(
@@ -235,12 +248,12 @@ fun StomaHydrationLiveCard(
                         Text(
                             text = "🚽 Poche seule",
                             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                            color = Color(0xFF00365B)
+                            color = colors.brandNavy
                         )
                         Text(
                             text = "${summary.pouchChangeCount} changée(s) auj.",
                             style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
-                            color = Color(0xFF37474F)
+                            color = colors.primaryText
                         )
                         OutlinedButton(
                             onClick = onLogPouch,
@@ -257,8 +270,11 @@ fun StomaHydrationLiveCard(
                 // Card Support complet
                 Surface(
                     shape = RoundedCornerShape(12.dp),
-                    color = if (supportIsOld) Color(0xFFFFF3E0) else Color.White,
-                    border = if (supportIsOld) androidx.compose.foundation.BorderStroke(1.dp, Color(0xFFF57C00)) else null,
+                    color = if (supportIsOld) colors.warningBg else colors.cardSurface,
+                    border = BorderStroke(
+                        1.dp,
+                        if (supportIsOld) colors.warningBorder else colors.cardBorder.copy(alpha = 0.45f)
+                    ),
                     modifier = Modifier.weight(1f)
                 ) {
                     Column(
@@ -268,19 +284,20 @@ fun StomaHydrationLiveCard(
                         Text(
                             text = "🛡️ Support complet",
                             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                            color = if (supportIsOld) Color(0xFFE65100) else Color(0xFF00365B)
+                            color = if (supportIsOld) colors.warningFg else colors.brandNavy
                         )
                         Text(
                             text = supportDaysText,
                             style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
-                            color = if (supportIsOld) Color(0xFFE65100) else Color(0xFF37474F)
+                            color = if (supportIsOld) colors.warningFg else colors.primaryText
                         )
                         Button(
                             onClick = onLogSupport,
                             modifier = Modifier.fillMaxWidth(),
                             shape = RoundedCornerShape(8.dp),
                             colors = ButtonDefaults.buttonColors(
-                                containerColor = if (supportIsOld) Color(0xFFF57C00) else Color(0xFF00365B)
+                                containerColor = if (supportIsOld) colors.warningFg else colors.brandNavy,
+                                contentColor = if (colors.isDark) Color(0xFF002238) else Color.White
                             )
                         ) {
                             Text("Remplacer", fontSize = 12.sp)
@@ -292,8 +309,8 @@ fun StomaHydrationLiveCard(
             // Clinical Advice Box
             Surface(
                 shape = RoundedCornerShape(10.dp),
-                color = statusColor.copy(alpha = 0.08f),
-                border = androidx.compose.foundation.BorderStroke(1.dp, statusColor.copy(alpha = 0.25f)),
+                color = statusBg.copy(alpha = if (colors.isDark) 0.75f else 0.7f),
+                border = BorderStroke(1.dp, statusBorder.copy(alpha = 0.65f)),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Row(
@@ -304,13 +321,13 @@ fun StomaHydrationLiveCard(
                     Icon(
                         imageVector = if (summary.clinicalStatus == ClinicalHydrationStatus.OPTIMAL) Icons.Default.Info else Icons.Default.Warning,
                         contentDescription = null,
-                        tint = statusColor,
+                        tint = statusFg,
                         modifier = Modifier.size(18.dp)
                     )
                     Text(
                         text = summary.clinicalAdvice,
                         style = MaterialTheme.typography.bodySmall,
-                        color = Color(0xFF263238)
+                        color = colors.primaryText
                     )
                 }
             }
@@ -318,7 +335,8 @@ fun StomaHydrationLiveCard(
             // Lock Screen Notification Switch Row
             Surface(
                 shape = RoundedCornerShape(10.dp),
-                color = Color.White.copy(alpha = 0.7f),
+                color = colors.cardSurface.copy(alpha = if (colors.isDark) 0.95f else 0.85f),
+                border = BorderStroke(1.dp, colors.cardBorder.copy(alpha = 0.4f)),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Row(
@@ -332,12 +350,12 @@ fun StomaHydrationLiveCard(
                         Text(
                             text = "Afficher sur l'écran de verrouillage",
                             style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                            color = Color(0xFF00365B)
+                            color = colors.brandNavy
                         )
                         Text(
                             text = "Boutons cliquables sans déverrouiller le téléphone",
                             style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = colors.secondaryText
                         )
                     }
 
@@ -345,8 +363,8 @@ fun StomaHydrationLiveCard(
                         checked = isNotificationEnabled,
                         onCheckedChange = onToggleNotification,
                         colors = SwitchDefaults.colors(
-                            checkedThumbColor = Color.White,
-                            checkedTrackColor = Color(0xFF009DA8)
+                            checkedThumbColor = if (colors.isDark) Color(0xFF00292D) else Color.White,
+                            checkedTrackColor = colors.brandTeal
                         )
                     )
                 }

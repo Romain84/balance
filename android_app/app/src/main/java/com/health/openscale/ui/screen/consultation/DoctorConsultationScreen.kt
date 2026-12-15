@@ -55,7 +55,6 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -69,25 +68,28 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavController
 import com.health.openscale.core.data.HealthCheckin
 import com.health.openscale.core.data.MeasurementType
 import com.health.openscale.core.data.User
-import com.health.openscale.core.healthconnect.ClinicalHealthConnectReader
+import com.health.openscale.core.di.clinicalEntryPoint
 import com.health.openscale.core.healthconnect.ClinicalHeartRateSummary
 import com.health.openscale.core.healthconnect.ClinicalHrvSummary
 import com.health.openscale.core.healthconnect.ClinicalSleepSummary
 import com.health.openscale.core.healthconnect.ClinicalSpo2Summary
 import com.health.openscale.core.healthconnect.ClinicalStepsSummary
 import com.health.openscale.core.healthconnect.ClinicalTempSummary
-import com.health.openscale.core.medication.MedicationRepository
 import com.health.openscale.core.medication.MedicationStats
 import com.health.openscale.core.model.MeasurementWithValues
 import com.health.openscale.core.service.MedicalReportGenerator
 import com.health.openscale.core.stoma.StomaEventType
-import com.health.openscale.core.stoma.StomaTrackingRepository
 import com.health.openscale.ui.navigation.Routes
+import com.health.openscale.ui.shared.ClinicalTrackingViewModel
 import com.health.openscale.ui.shared.SharedViewModel
+import com.health.openscale.ui.theme.ClinicalColors
+import com.health.openscale.ui.theme.clinicalColors
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -97,15 +99,8 @@ import java.util.Locale
 import kotlin.math.abs
 
 // ---------------------------------------------------------------------------
-// Clinical Palette & Enums
+// Clinical Enums & Data Models
 // ---------------------------------------------------------------------------
-
-private val ColoplastBlue = Color(0xFF00365B)
-private val ColoplastEmerald = Color(0xFF00695C)
-private val ColoplastTurquoise = Color(0xFF009DA8)
-private val AlertRed = Color(0xFFC62828)
-private val AlertOrange = Color(0xFFE65100)
-private val OptimalGreen = Color(0xFF2E7D32)
 
 enum class ClinicalPeriod(val days: Int, val label: String, val subtitle: String) {
     WEEK_7D(7, "7 jours", "Semaine récente"),
@@ -115,28 +110,38 @@ enum class ClinicalPeriod(val days: Int, val label: String, val subtitle: String
 
 enum class ClinicalAlertLevel(
     val label: String,
-    val badgeColor: Color,
-    val containerColor: Color,
-    val borderColor: Color
+    val solidBadgeColor: Color
 ) {
     OPTIMAL(
         label = "ÉQUILIBRÉ & STABLE",
-        badgeColor = OptimalGreen,
-        containerColor = Color(0xFFE8F5E9),
-        borderColor = Color(0xFFA5D6A7)
+        solidBadgeColor = Color(0xFF2E7D32)
     ),
     WARNING(
         label = "VIGILANCE CLINIQUE ACTIVE",
-        badgeColor = AlertOrange,
-        containerColor = Color(0xFFFFF3E0),
-        borderColor = Color(0xFFFFCC80)
+        solidBadgeColor = Color(0xFFE65100)
     ),
     CRITICAL(
         label = "ACTION CLINIQUE REQUISE",
-        badgeColor = AlertRed,
-        containerColor = Color(0xFFFFEBEE),
-        borderColor = Color(0xFFEF9A9A)
-    )
+        solidBadgeColor = Color(0xFFC62828)
+    );
+
+    fun containerColor(colors: ClinicalColors): Color = when (this) {
+        OPTIMAL -> colors.optimalBg
+        WARNING -> colors.warningBg
+        CRITICAL -> colors.criticalBg
+    }
+
+    fun borderColor(colors: ClinicalColors): Color = when (this) {
+        OPTIMAL -> colors.optimalBorder
+        WARNING -> colors.warningBorder
+        CRITICAL -> colors.criticalBorder
+    }
+
+    fun fgColor(colors: ClinicalColors): Color = when (this) {
+        OPTIMAL -> colors.optimalFg
+        WARNING -> colors.warningFg
+        CRITICAL -> colors.criticalFg
+    }
 }
 
 data class ClinicalFlag(
@@ -146,6 +151,9 @@ data class ClinicalFlag(
     val recommendation: String
 )
 
+private fun ClinicalColors.solidNavyBg(): Color =
+    if (isDark) Color(0xFF0A4B78) else brandNavy
+
 // ---------------------------------------------------------------------------
 // DoctorConsultationScreen Composable
 // ---------------------------------------------------------------------------
@@ -154,13 +162,17 @@ data class ClinicalFlag(
 @Composable
 fun DoctorConsultationScreen(
     navController: NavController,
-    sharedViewModel: SharedViewModel
+    sharedViewModel: SharedViewModel,
+    clinicalTrackingViewModel: ClinicalTrackingViewModel = hiltViewModel()
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val activeUser by sharedViewModel.selectedUser.collectAsState()
-    val medRepository = remember { MedicationRepository(context) }
-    val stomaRepository = remember { StomaTrackingRepository(context) }
+    val colors = clinicalColors()
+
+    val activeUser by sharedViewModel.selectedUser.collectAsStateWithLifecycle()
+    val allStomaEvents by clinicalTrackingViewModel.stomaEvents.collectAsStateWithLifecycle()
+    val medicationIntakes by clinicalTrackingViewModel.medicationIntakes.collectAsStateWithLifecycle()
+    val targetWaterMl by clinicalTrackingViewModel.targetWaterMl.collectAsStateWithLifecycle()
 
     var selectedPeriod by remember { mutableStateOf(ClinicalPeriod.MONTH_30D) }
     var isDirectSharing by remember { mutableStateOf(false) }
@@ -174,15 +186,14 @@ fun DoctorConsultationScreen(
     var spo2Summary by remember { mutableStateOf(ClinicalSpo2Summary()) }
     var stepsSummary by remember { mutableStateOf(ClinicalStepsSummary()) }
 
-    val allStomaEvents by stomaRepository.eventsFlow.collectAsState()
+    val startDate = remember(selectedPeriod) {
+        Calendar.getInstance().apply { add(Calendar.DAY_OF_YEAR, -selectedPeriod.days) }.timeInMillis
+    }
 
     // Load data for the selected period
-    LaunchedEffect(activeUser, selectedPeriod) {
+    LaunchedEffect(activeUser, selectedPeriod, startDate) {
         val user = activeUser ?: return@LaunchedEffect
-        val cal = Calendar.getInstance()
-        val now = cal.timeInMillis
-        cal.add(Calendar.DAY_OF_YEAR, -selectedPeriod.days)
-        val startDate = cal.timeInMillis
+        val now = System.currentTimeMillis()
 
         withContext(Dispatchers.IO) {
             val allMeas = sharedViewModel.getMeasurementsForUser(user.id).first()
@@ -191,7 +202,7 @@ fun DoctorConsultationScreen(
             val allCheckins = sharedViewModel.getHealthCheckinsForUser(user.id).first()
             val filteredCheckins = allCheckins.filter { it.timestamp >= startDate }
 
-            val reader = ClinicalHealthConnectReader(context)
+            val reader = context.clinicalEntryPoint().clinicalHealthConnectReader()
             val sSummary = reader.readSleepSummary(startDate, now)
             val tSummary = reader.readBasalTempSummary(startDate, now)
             val hrSummary = reader.readHeartRateSummary(startDate, now)
@@ -212,17 +223,23 @@ fun DoctorConsultationScreen(
         }
     }
 
-    val calFilter = Calendar.getInstance().apply { add(Calendar.DAY_OF_YEAR, -selectedPeriod.days) }
-    val startDate = calFilter.timeInMillis
-    val medStats = remember(selectedPeriod) { medRepository.computeStats(startDate) }
-    val stomaHistories = remember(selectedPeriod) { stomaRepository.getHistorySummaries(selectedPeriod.days) }
+    val medStats = remember(medicationIntakes, selectedPeriod, startDate) {
+        clinicalTrackingViewModel.computeMedicationStats(startDate)
+    }
+    val stomaHistories = remember(allStomaEvents, targetWaterMl, selectedPeriod) {
+        clinicalTrackingViewModel.getStomaHistorySummaries(selectedPeriod.days)
+    }
 
     // Anthropometry
-    val weights = measurements.mapNotNull { m ->
-        m.values.firstOrNull { it.type.identity == MeasurementType.WEIGHT.identity }?.value?.floatValue
+    val weights = remember(measurements) {
+        measurements.mapNotNull { m ->
+            m.values.firstOrNull { it.type.identity == MeasurementType.WEIGHT.identity }?.value?.floatValue
+        }
     }
-    val waters = measurements.mapNotNull { m ->
-        m.values.firstOrNull { it.type.identity == MeasurementType.WATER.identity }?.value?.floatValue
+    val waters = remember(measurements) {
+        measurements.mapNotNull { m ->
+            m.values.firstOrNull { it.type.identity == MeasurementType.WATER.identity }?.value?.floatValue
+        }
     }
 
     val avgWeight = if (weights.isNotEmpty()) weights.average().toFloat() else 0f
@@ -236,16 +253,20 @@ fun DoctorConsultationScreen(
     val bmi = if (heightM > 0f && avgWeight > 0f) avgWeight / (heightM * heightM) else 0f
 
     // Gastro & Stoma
-    val avgDailyWaterIntakeL = if (stomaHistories.isNotEmpty()) {
-        val nonZero = stomaHistories.filter { it.totalWaterMl > 0 }
-        if (nonZero.isNotEmpty()) nonZero.map { it.totalWaterMl }.average() / 1000.0 else 0.0
-    } else 0.0
+    val avgDailyWaterIntakeL = remember(stomaHistories) {
+        if (stomaHistories.isNotEmpty()) {
+            val nonZero = stomaHistories.filter { it.totalWaterMl > 0 }
+            if (nonZero.isNotEmpty()) nonZero.map { it.totalWaterMl }.average() / 1000.0 else 0.0
+        } else 0.0
+    }
 
-    val avgPouches = if (stomaHistories.isNotEmpty()) {
-        stomaHistories.map { it.pouchChangeCount }.average()
-    } else 0.0
+    val avgPouches = remember(stomaHistories) {
+        if (stomaHistories.isNotEmpty()) {
+            stomaHistories.map { it.pouchChangeCount }.average()
+        } else 0.0
+    }
 
-    val periodSupportChanges = remember(allStomaEvents, selectedPeriod) {
+    val periodSupportChanges = remember(allStomaEvents, selectedPeriod, startDate) {
         allStomaEvents.filter { it.type == StomaEventType.SUPPORT_CHANGE && it.timestamp >= startDate }
     }
     val supportCount = periodSupportChanges.size
@@ -255,23 +276,27 @@ fun DoctorConsultationScreen(
         0.0
     }
 
-    val bristolScores = checkins.mapNotNull { it.bristolScale }
+    val bristolScores = remember(checkins) { checkins.mapNotNull { it.bristolScale } }
     val avgBristol = if (bristolScores.isNotEmpty()) bristolScores.average().toFloat() else 0f
     val bristolConstipated = bristolScores.count { it in 1..2 }
     val bristolOptimal = bristolScores.count { it in 3..5 }
     val bristolLiquid = bristolScores.count { it in 6..7 }
 
-    val stomaIncidents = checkins.count { it.stomaIncident == true }
-    val liquidStomaDays = checkins.count { it.stomaOutput == "HIGH_LIQUID" || (it.bristolScale ?: 0) >= 6 }
-    val endoBellyDays = checkins.count { it.bloatingLevel == "ENDO_BELLY" }
-    val glutenSuspicions = checkins.count { it.glutenExposure in listOf("SUSPECTED", "CONFIRMED") }
+    val stomaIncidents = remember(checkins) { checkins.count { it.stomaIncident == true } }
+    val liquidStomaDays = remember(checkins) {
+        checkins.count { it.stomaOutput == "HIGH_LIQUID" || (it.bristolScale ?: 0) >= 6 }
+    }
+    val endoBellyDays = remember(checkins) { checkins.count { it.bloatingLevel == "ENDO_BELLY" } }
+    val glutenSuspicions = remember(checkins) {
+        checkins.count { it.glutenExposure in listOf("SUSPECTED", "CONFIRMED") }
+    }
 
     // Algology & Ovarian Cycle
-    val painScores = checkins.mapNotNull { it.painScore }
+    val painScores = remember(checkins) { checkins.mapNotNull { it.painScore } }
     val avgPain = if (painScores.isNotEmpty()) painScores.average().toFloat() else 0f
     val maxPain = painScores.maxOrNull() ?: 0
-    val severePainDays = checkins.count { (it.painScore ?: 0) >= 6 }
-    val cycleDays = checkins.count { it.cycleSensation == true }
+    val severePainDays = remember(checkins) { checkins.count { (it.painScore ?: 0) >= 6 } }
+    val cycleDays = remember(checkins) { checkins.count { it.cycleSensation == true } }
 
     // Medication aggregated efficacy
     val totalMedEvaluated = medStats.sumOf { it.evaluatedIntakes }
@@ -394,12 +419,13 @@ fun DoctorConsultationScreen(
                     Column {
                         Text(
                             text = "Mode Consultation Praticien",
-                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                            color = colors.primaryText
                         )
                         Text(
                             text = "Synthèse clinique décisionnelle · ${selectedPeriod.label}",
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = colors.secondaryText
                         )
                     }
                 },
@@ -411,13 +437,13 @@ fun DoctorConsultationScreen(
                 actions = {
                     IconButton(onClick = triggerDirectShare, enabled = !isDirectSharing) {
                         if (isDirectSharing) {
-                            CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp, color = ColoplastBlue)
+                            CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp, color = colors.brandNavy)
                         } else {
-                            Icon(Icons.Default.Share, contentDescription = "Partager Bilan PDF", tint = ColoplastBlue)
+                            Icon(Icons.Default.Share, contentDescription = "Partager Bilan PDF", tint = colors.brandNavy)
                         }
                     }
                     IconButton(onClick = { sharedViewModel.openMedicalReportDialog() }) {
-                        Icon(Icons.Default.Description, contentDescription = "Exporter Bilan PDF A4", tint = ColoplastBlue)
+                        Icon(Icons.Default.Description, contentDescription = "Exporter Bilan PDF A4", tint = colors.brandNavy)
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.surface)
@@ -439,7 +465,8 @@ fun DoctorConsultationScreen(
                     OutlinedButton(
                         onClick = { navController.navigate(Routes.MEDICATION_LOG) },
                         modifier = Modifier.weight(1f),
-                        shape = RoundedCornerShape(12.dp)
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, colors.cardBorder)
                     ) {
                         Icon(Icons.Default.Medication, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(4.dp))
@@ -452,12 +479,12 @@ fun DoctorConsultationScreen(
                         modifier = Modifier.weight(1.1f),
                         shape = RoundedCornerShape(12.dp),
                         colors = ButtonDefaults.filledTonalButtonColors(
-                            containerColor = ColoplastEmerald.copy(alpha = 0.15f),
-                            contentColor = ColoplastEmerald
+                            containerColor = colors.softTealContainer,
+                            contentColor = colors.brandEmerald
                         )
                     ) {
                         if (isDirectSharing) {
-                            CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = ColoplastEmerald)
+                            CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = colors.brandEmerald)
                         } else {
                             Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(4.dp))
@@ -469,7 +496,10 @@ fun DoctorConsultationScreen(
                         onClick = { sharedViewModel.openMedicalReportDialog() },
                         modifier = Modifier.weight(1.5f),
                         shape = RoundedCornerShape(12.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = ColoplastBlue)
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = colors.solidNavyBg(),
+                            contentColor = Color.White
+                        )
                     ) {
                         Icon(Icons.Default.Description, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(4.dp))
@@ -486,24 +516,26 @@ fun DoctorConsultationScreen(
                 .padding(horizontal = 16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            item { Spacer(modifier = Modifier.height(2.dp)) }
+            item(key = "top_spacer") { Spacer(modifier = Modifier.height(2.dp)) }
 
-            // 1. Patient Dossier ALD Card
-            item {
-                PatientDossierBanner(user = activeUser)
+            // 1. Patient Dossier Banner
+            item(key = "patient_banner") {
+                PatientDossierBanner(colors = colors, user = activeUser)
             }
 
             // 2. Period Filter Chips
-            item {
+            item(key = "period_selection") {
                 PeriodSelectionRow(
+                    colors = colors,
                     selectedPeriod = selectedPeriod,
                     onSelectPeriod = { selectedPeriod = it }
                 )
             }
 
             // 3. Hero Clinical Summary Banner (Status + 4 Executive KPIs + Flags)
-            item {
+            item(key = "hero_summary") {
                 HeroClinicalSummaryBanner(
+                    colors = colors,
                     status = globalStatus,
                     executiveSummary = executiveSummary,
                     waterL = avgDailyWaterIntakeL,
@@ -520,8 +552,9 @@ fun DoctorConsultationScreen(
             }
 
             // 4. Clinical Pillar 1: Gastro-entérologie & Stomie
-            item {
+            item(key = "pillar_gastro_stoma") {
                 PillarGastroStomieCard(
+                    colors = colors,
                     avgBristol = avgBristol,
                     bristolConstipated = bristolConstipated,
                     bristolOptimal = bristolOptimal,
@@ -538,8 +571,9 @@ fun DoctorConsultationScreen(
             }
 
             // 5. Clinical Pillar 2: Algologie & Cycle Ovarien
-            item {
+            item(key = "pillar_algology") {
                 PillarAlgologieOvarienCard(
+                    colors = colors,
                     avgPain = avgPain,
                     maxPain = maxPain,
                     severePainDays = severePainDays,
@@ -552,8 +586,9 @@ fun DoctorConsultationScreen(
             }
 
             // 6. Clinical Pillar 3: Système Autonome & Sommeil (Galaxy Watch 6)
-            item {
+            item(key = "pillar_autonomic") {
                 PillarSystemeAutonomeCard(
+                    colors = colors,
                     sleepSummary = sleepSummary,
                     hrSummary = heartRateSummary,
                     hrvSummary = hrvSummary,
@@ -563,8 +598,9 @@ fun DoctorConsultationScreen(
             }
 
             // 7. Clinical Pillar 4: Anthropométrie & Équilibre Corporel
-            item {
+            item(key = "pillar_anthropometry") {
                 PillarAnthropometrieCard(
+                    colors = colors,
                     avgWeight = avgWeight,
                     minWeight = minWeight,
                     maxWeight = maxWeight,
@@ -576,24 +612,31 @@ fun DoctorConsultationScreen(
             }
 
             // 8. Pharmacotherapy Table
-            item {
+            item(key = "pharmacotherapy_table") {
                 PharmacotherapyTableCard(
-                    medStats = medStats,
-                    onManageMedications = { navController.navigate(Routes.MEDICATION_LOG) }
+                    colors = colors,
+                    medStats = medStats
                 )
             }
 
-            item { Spacer(modifier = Modifier.height(30.dp)) }
+            item(key = "bottom_spacer") { Spacer(modifier = Modifier.height(30.dp)) }
         }
     }
 
     // Modal dialog for customizable report export
-    val showMedicalReportDialog by sharedViewModel.showMedicalReportDialog.collectAsState()
-    if (showMedicalReportDialog && activeUser != null) {
-        val userCheckins by sharedViewModel.getHealthCheckinsForUser(activeUser!!.id).collectAsState(initial = emptyList())
-        val userMeasurements by sharedViewModel.getMeasurementsForUser(activeUser!!.id).collectAsState(initial = emptyList())
+    val showMedicalReportDialog by sharedViewModel.showMedicalReportDialog.collectAsStateWithLifecycle()
+    val currentUser = activeUser
+    if (showMedicalReportDialog && currentUser != null) {
+        val userCheckinsFlow = remember(currentUser.id) {
+            sharedViewModel.getHealthCheckinsForUser(currentUser.id)
+        }
+        val userMeasurementsFlow = remember(currentUser.id) {
+            sharedViewModel.getMeasurementsForUser(currentUser.id)
+        }
+        val userCheckins by userCheckinsFlow.collectAsStateWithLifecycle(initialValue = emptyList())
+        val userMeasurements by userMeasurementsFlow.collectAsStateWithLifecycle(initialValue = emptyList())
         com.health.openscale.ui.screen.dialog.MedicalReportDialog(
-            user = activeUser!!,
+            user = currentUser,
             measurements = userMeasurements,
             checkins = userCheckins,
             onDismiss = { sharedViewModel.dismissMedicalReportDialog() }
@@ -606,10 +649,13 @@ fun DoctorConsultationScreen(
 // ---------------------------------------------------------------------------
 
 @Composable
-private fun PatientDossierBanner(user: User?) {
+private fun PatientDossierBanner(
+    colors: ClinicalColors,
+    user: User?
+) {
     Card(
         shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = ColoplastBlue),
+        colors = CardDefaults.cardColors(containerColor = colors.solidNavyBg()),
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
@@ -651,7 +697,7 @@ private fun PatientDossierBanner(user: User?) {
                     modifier = Modifier.padding(10.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    Text("• Colostomie : appareillage 2 pièces & protecteurs cutanés", color = Color.White, fontSize = 11.sp)
+                    Text("• Colostomie : appareillage 2 pièces 50mm & protecteurs cutanés", color = Color.White, fontSize = 11.sp)
                     Text("• Endométriose post-hystérectomie : ovaires conservés (sensations hormonales)", color = Color.White, fontSize = 11.sp)
                     Text("• Régime sans gluten strict : suivi du ballonnement Endo-Belly et éviction", color = Color.White, fontSize = 11.sp)
                     Text("• Télésurveillance Galaxy Watch 6 : sommeil, thermométrie basale, VRC & SpO2", color = Color.White, fontSize = 11.sp)
@@ -667,6 +713,7 @@ private fun PatientDossierBanner(user: User?) {
 
 @Composable
 private fun PeriodSelectionRow(
+    colors: ClinicalColors,
     selectedPeriod: ClinicalPeriod,
     onSelectPeriod: (ClinicalPeriod) -> Unit
 ) {
@@ -679,12 +726,13 @@ private fun PeriodSelectionRow(
             Text(
                 text = "Période clinique :",
                 style = MaterialTheme.typography.labelMedium,
-                fontWeight = FontWeight.Bold
+                fontWeight = FontWeight.Bold,
+                color = colors.primaryText
             )
             Text(
                 text = selectedPeriod.subtitle,
                 style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+                color = colors.secondaryText
             )
         }
 
@@ -694,7 +742,7 @@ private fun PeriodSelectionRow(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            ClinicalPeriod.values().forEach { period ->
+            ClinicalPeriod.entries.forEach { period ->
                 val isSelected = selectedPeriod == period
                 FilterChip(
                     selected = isSelected,
@@ -707,7 +755,7 @@ private fun PeriodSelectionRow(
                         )
                     },
                     colors = FilterChipDefaults.filterChipColors(
-                        selectedContainerColor = ColoplastBlue,
+                        selectedContainerColor = colors.solidNavyBg(),
                         selectedLabelColor = Color.White
                     ),
                     shape = RoundedCornerShape(20.dp),
@@ -724,6 +772,7 @@ private fun PeriodSelectionRow(
 
 @Composable
 private fun HeroClinicalSummaryBanner(
+    colors: ClinicalColors,
     status: ClinicalAlertLevel,
     executiveSummary: String,
     waterL: Double,
@@ -739,8 +788,8 @@ private fun HeroClinicalSummaryBanner(
 ) {
     Card(
         shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = status.containerColor),
-        border = BorderStroke(1.5.dp, status.borderColor),
+        colors = CardDefaults.cardColors(containerColor = status.containerColor(colors)),
+        border = BorderStroke(1.5.dp, status.borderColor(colors)),
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(modifier = Modifier.padding(14.dp)) {
@@ -752,7 +801,7 @@ private fun HeroClinicalSummaryBanner(
             ) {
                 Surface(
                     shape = RoundedCornerShape(20.dp),
-                    color = status.badgeColor
+                    color = status.solidBadgeColor
                 ) {
                     Row(
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
@@ -777,7 +826,7 @@ private fun HeroClinicalSummaryBanner(
                 Text(
                     text = "Synthèse Exécutive",
                     style = MaterialTheme.typography.labelSmall,
-                    color = Color.DarkGray,
+                    color = colors.secondaryText,
                     fontWeight = FontWeight.SemiBold
                 )
             }
@@ -788,7 +837,7 @@ private fun HeroClinicalSummaryBanner(
             Text(
                 text = executiveSummary,
                 style = MaterialTheme.typography.bodySmall.copy(lineHeight = 18.sp),
-                color = Color(0xFF1E293B),
+                color = colors.primaryText,
                 fontWeight = FontWeight.Medium
             )
 
@@ -801,6 +850,7 @@ private fun HeroClinicalSummaryBanner(
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     ExecutiveKpiPill(
+                        colors = colors,
                         modifier = Modifier.weight(1f),
                         icon = "💧",
                         title = "Hydratation",
@@ -810,6 +860,7 @@ private fun HeroClinicalSummaryBanner(
                     )
 
                     ExecutiveKpiPill(
+                        colors = colors,
                         modifier = Modifier.weight(1f),
                         icon = "💊",
                         title = "Antalgiques",
@@ -824,6 +875,7 @@ private fun HeroClinicalSummaryBanner(
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     ExecutiveKpiPill(
+                        colors = colors,
                         modifier = Modifier.weight(1f),
                         icon = "⚡",
                         title = "Douleur EVA",
@@ -833,6 +885,7 @@ private fun HeroClinicalSummaryBanner(
                     )
 
                     ExecutiveKpiPill(
+                        colors = colors,
                         modifier = Modifier.weight(1f),
                         icon = "⚖️",
                         title = "Pondéral",
@@ -850,7 +903,7 @@ private fun HeroClinicalSummaryBanner(
                     text = "Alertes & Recommandations Praticien :",
                     style = MaterialTheme.typography.labelSmall,
                     fontWeight = FontWeight.Bold,
-                    color = Color(0xFF334155)
+                    color = colors.primaryText
                 )
                 Spacer(modifier = Modifier.height(6.dp))
 
@@ -858,8 +911,8 @@ private fun HeroClinicalSummaryBanner(
                     flags.forEach { flag ->
                         Surface(
                             shape = RoundedCornerShape(8.dp),
-                            color = Color.White,
-                            border = BorderStroke(1.dp, flag.level.borderColor),
+                            color = colors.cardSurface,
+                            border = BorderStroke(1.dp, flag.level.borderColor(colors)),
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Row(
@@ -868,10 +921,11 @@ private fun HeroClinicalSummaryBanner(
                                 verticalAlignment = Alignment.Top
                             ) {
                                 val flagIcon = if (flag.level == ClinicalAlertLevel.CRITICAL) Icons.Default.Warning else Icons.Default.Info
+                                val fg = flag.level.fgColor(colors)
                                 Icon(
                                     imageVector = flagIcon,
                                     contentDescription = null,
-                                    tint = flag.level.badgeColor,
+                                    tint = fg,
                                     modifier = Modifier.size(18.dp)
                                 )
                                 Column {
@@ -879,12 +933,12 @@ private fun HeroClinicalSummaryBanner(
                                         text = flag.message,
                                         fontWeight = FontWeight.Bold,
                                         fontSize = 11.sp,
-                                        color = flag.level.badgeColor
+                                        color = fg
                                     )
                                     Text(
                                         text = "➔ ${flag.recommendation}",
                                         fontSize = 11.sp,
-                                        color = Color(0xFF334155),
+                                        color = colors.primaryText,
                                         lineHeight = 14.sp
                                     )
                                 }
@@ -899,6 +953,7 @@ private fun HeroClinicalSummaryBanner(
 
 @Composable
 private fun ExecutiveKpiPill(
+    colors: ClinicalColors,
     modifier: Modifier = Modifier,
     icon: String,
     title: String,
@@ -909,8 +964,8 @@ private fun ExecutiveKpiPill(
     Surface(
         modifier = modifier,
         shape = RoundedCornerShape(10.dp),
-        color = Color.White,
-        border = BorderStroke(1.dp, if (isAlert) AlertOrange.copy(alpha = 0.5f) else Color(0xFFE2E8F0))
+        color = colors.cardSurface,
+        border = BorderStroke(1.dp, if (isAlert) colors.warningBorder else colors.cardBorder)
     ) {
         Column(modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)) {
             Row(
@@ -921,7 +976,7 @@ private fun ExecutiveKpiPill(
                 Text(
                     text = title,
                     style = MaterialTheme.typography.labelSmall,
-                    color = Color.Gray,
+                    color = colors.secondaryText,
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1
                 )
@@ -930,16 +985,46 @@ private fun ExecutiveKpiPill(
             Text(
                 text = value,
                 style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold),
-                color = if (isAlert) AlertOrange else Color(0xFF1E293B),
+                color = if (isAlert) colors.warningFg else colors.primaryText,
                 maxLines = 1
             )
             Text(
                 text = subtitle,
                 fontSize = 10.sp,
-                color = Color(0xFF64748B),
+                color = colors.secondaryText,
                 maxLines = 1
             )
         }
+    }
+}
+
+@Composable
+private fun PillarMetricGrid(
+    colors: ClinicalColors,
+    metrics: List<Pair<String, String>>
+) {
+    metrics.chunked(2).forEach { row ->
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            row.forEach { (label, value) ->
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = colors.softNeutralContainer,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Column(modifier = Modifier.padding(8.dp)) {
+                        Text(label, style = MaterialTheme.typography.labelSmall, color = colors.secondaryText, maxLines = 1)
+                        Text(value, style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold), color = colors.primaryText)
+                    }
+                }
+            }
+            if (row.size == 1) {
+                Spacer(modifier = Modifier.weight(1f))
+            }
+        }
+        Spacer(modifier = Modifier.height(6.dp))
     }
 }
 
@@ -949,6 +1034,7 @@ private fun ExecutiveKpiPill(
 
 @Composable
 private fun PillarGastroStomieCard(
+    colors: ClinicalColors,
     avgBristol: Float,
     bristolConstipated: Int,
     bristolOptimal: Int,
@@ -964,8 +1050,8 @@ private fun PillarGastroStomieCard(
 ) {
     Card(
         shape = RoundedCornerShape(14.dp),
-        colors = CardDefaults.cardColors(containerColor = Color.White),
-        border = BorderStroke(1.dp, ColoplastTurquoise.copy(alpha = 0.4f)),
+        colors = CardDefaults.cardColors(containerColor = colors.cardSurface),
+        border = BorderStroke(1.dp, colors.brandTeal.copy(alpha = 0.45f)),
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(modifier = Modifier.padding(14.dp)) {
@@ -977,12 +1063,12 @@ private fun PillarGastroStomieCard(
             ) {
                 Surface(
                     shape = RoundedCornerShape(6.dp),
-                    color = ColoplastTurquoise.copy(alpha = 0.12f)
+                    color = colors.brandTeal.copy(alpha = 0.14f)
                 ) {
                     Text(
                         text = "1. GASTRO-ENTÉROLOGIE & COLOSTOMIE",
                         style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                        color = ColoplastTurquoise,
+                        color = colors.brandTeal,
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                     )
                 }
@@ -990,7 +1076,7 @@ private fun PillarGastroStomieCard(
                 Text(
                     text = "Appareillage 2 pièces",
                     fontSize = 10.sp,
-                    color = Color.Gray,
+                    color = colors.secondaryText,
                     fontWeight = FontWeight.SemiBold
                 )
             }
@@ -1010,36 +1096,14 @@ private fun PillarGastroStomieCard(
                 "Eau Corporelle (Masse)" to if (bodyWaterPercent > 0) String.format(Locale.FRANCE, "%.1f %%", bodyWaterPercent) else "--"
             )
 
-            metrics.chunked(2).forEach { row ->
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    row.forEach { (label, value) ->
-                        Surface(
-                            shape = RoundedCornerShape(8.dp),
-                            color = Color(0xFFF8FAFC),
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Column(modifier = Modifier.padding(8.dp)) {
-                                Text(label, style = MaterialTheme.typography.labelSmall, color = Color.Gray, maxLines = 1)
-                                Text(value, style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold), color = Color(0xFF1E293B))
-                            }
-                        }
-                    }
-                    if (row.size == 1) {
-                        Spacer(modifier = Modifier.weight(1f))
-                    }
-                }
-                Spacer(modifier = Modifier.height(6.dp))
-            }
+            PillarMetricGrid(colors = colors, metrics = metrics)
 
             // Bristol Distribution Breakdown Mini-card
             val totalBristol = bristolConstipated + bristolOptimal + bristolLiquid
             if (totalBristol > 0) {
                 Surface(
                     shape = RoundedCornerShape(8.dp),
-                    color = Color(0xFFF1F5F9),
+                    color = colors.softBlueContainer,
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(modifier = Modifier.padding(8.dp)) {
@@ -1047,16 +1111,16 @@ private fun PillarGastroStomieCard(
                             text = "Distribution Transit Stomique (Échelle de Bristol) :",
                             fontSize = 11.sp,
                             fontWeight = FontWeight.SemiBold,
-                            color = Color(0xFF334155)
+                            color = colors.primaryText
                         )
                         Spacer(modifier = Modifier.height(4.dp))
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
-                            Text("• Type 1-2 (Ralenti) : $bristolConstipated j", fontSize = 10.sp, color = if (bristolConstipated > 0) AlertOrange else Color.Gray)
-                            Text("• Type 3-5 (Optimal) : $bristolOptimal j", fontSize = 10.sp, color = OptimalGreen, fontWeight = FontWeight.Bold)
-                            Text("• Type 6-7 (Liquide) : $bristolLiquid j", fontSize = 10.sp, color = if (bristolLiquid > 0) AlertRed else Color.Gray)
+                            Text("• Type 1-2 (Ralenti) : $bristolConstipated j", fontSize = 10.sp, color = if (bristolConstipated > 0) colors.warningFg else colors.secondaryText)
+                            Text("• Type 3-5 (Optimal) : $bristolOptimal j", fontSize = 10.sp, color = colors.optimalFg, fontWeight = FontWeight.Bold)
+                            Text("• Type 6-7 (Liquide) : $bristolLiquid j", fontSize = 10.sp, color = if (bristolLiquid > 0) colors.criticalFg else colors.secondaryText)
                         }
                     }
                 }
@@ -1066,14 +1130,14 @@ private fun PillarGastroStomieCard(
             // Clinical Remark
             Surface(
                 shape = RoundedCornerShape(8.dp),
-                color = Color(0xFFF8FAFC),
+                color = colors.softNeutralContainer,
                 modifier = Modifier.fillMaxWidth()
             ) {
                 val remark = when {
                     stomaIncidents == 0 && liquidDays <= 1 && glutenSuspicions == 0 ->
                         "🟢 Appareillage étanche, transit stomique régulier et régime sans gluten scrupuleusement respecté."
                     stomaIncidents >= 2 ->
-                        "🔴 Vigilance : $stomaIncidents incident(s) de fuite répertorié(s). Vérifier la découpe du support 15-40mm et la protection Brava®."
+                        "🔴 Vigilance : $stomaIncidents incident(s) de fuite répertorié(s). Vérifier la découpe du support 15-30mm (50mm) et la protection Brava®."
                     liquidDays >= 3 ->
                         "🟠 Vigilance : $liquidDays jours de débit liquide élevé. Risque de fuite et déshydratation à surveiller."
                     glutenSuspicions > 0 ->
@@ -1084,7 +1148,7 @@ private fun PillarGastroStomieCard(
                 Text(
                     text = remark,
                     style = MaterialTheme.typography.bodySmall,
-                    color = Color(0xFF334155),
+                    color = colors.primaryText,
                     modifier = Modifier.padding(8.dp)
                 )
             }
@@ -1098,6 +1162,7 @@ private fun PillarGastroStomieCard(
 
 @Composable
 private fun PillarAlgologieOvarienCard(
+    colors: ClinicalColors,
     avgPain: Float,
     maxPain: Int,
     severePainDays: Int,
@@ -1109,8 +1174,8 @@ private fun PillarAlgologieOvarienCard(
 ) {
     Card(
         shape = RoundedCornerShape(14.dp),
-        colors = CardDefaults.cardColors(containerColor = Color.White),
-        border = BorderStroke(1.dp, ColoplastEmerald.copy(alpha = 0.4f)),
+        colors = CardDefaults.cardColors(containerColor = colors.cardSurface),
+        border = BorderStroke(1.dp, colors.brandEmerald.copy(alpha = 0.45f)),
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(modifier = Modifier.padding(14.dp)) {
@@ -1122,12 +1187,12 @@ private fun PillarAlgologieOvarienCard(
             ) {
                 Surface(
                     shape = RoundedCornerShape(6.dp),
-                    color = ColoplastEmerald.copy(alpha = 0.12f)
+                    color = colors.brandEmerald.copy(alpha = 0.14f)
                 ) {
                     Text(
                         text = "2. ALGOLOGIE & CYCLE OVARIEN",
                         style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                        color = ColoplastEmerald,
+                        color = colors.brandEmerald,
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                     )
                 }
@@ -1135,7 +1200,7 @@ private fun PillarAlgologieOvarienCard(
                 Text(
                     text = "Post-Hystérectomie (Ovaires conservés)",
                     fontSize = 10.sp,
-                    color = Color.Gray,
+                    color = colors.secondaryText,
                     fontWeight = FontWeight.SemiBold
                 )
             }
@@ -1157,34 +1222,12 @@ private fun PillarAlgologieOvarienCard(
                 "Prises Médicamenteuses" to "$medEvaluated évaluée(s)"
             )
 
-            metrics.chunked(2).forEach { row ->
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    row.forEach { (label, value) ->
-                        Surface(
-                            shape = RoundedCornerShape(8.dp),
-                            color = Color(0xFFF8FAFC),
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Column(modifier = Modifier.padding(8.dp)) {
-                                Text(label, style = MaterialTheme.typography.labelSmall, color = Color.Gray, maxLines = 1)
-                                Text(value, style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold), color = Color(0xFF1E293B))
-                            }
-                        }
-                    }
-                    if (row.size == 1) {
-                        Spacer(modifier = Modifier.weight(1f))
-                    }
-                }
-                Spacer(modifier = Modifier.height(6.dp))
-            }
+            PillarMetricGrid(colors = colors, metrics = metrics)
 
             // Clinical Observation
             Surface(
                 shape = RoundedCornerShape(8.dp),
-                color = Color(0xFFF8FAFC),
+                color = colors.softNeutralContainer,
                 modifier = Modifier.fillMaxWidth()
             ) {
                 val remark = when {
@@ -1200,7 +1243,7 @@ private fun PillarAlgologieOvarienCard(
                 Text(
                     text = remark,
                     style = MaterialTheme.typography.bodySmall,
-                    color = Color(0xFF334155),
+                    color = colors.primaryText,
                     modifier = Modifier.padding(8.dp)
                 )
             }
@@ -1214,6 +1257,7 @@ private fun PillarAlgologieOvarienCard(
 
 @Composable
 private fun PillarSystemeAutonomeCard(
+    colors: ClinicalColors,
     sleepSummary: ClinicalSleepSummary,
     hrSummary: ClinicalHeartRateSummary,
     hrvSummary: ClinicalHrvSummary,
@@ -1222,8 +1266,8 @@ private fun PillarSystemeAutonomeCard(
 ) {
     Card(
         shape = RoundedCornerShape(14.dp),
-        colors = CardDefaults.cardColors(containerColor = Color.White),
-        border = BorderStroke(1.dp, ColoplastBlue.copy(alpha = 0.35f)),
+        colors = CardDefaults.cardColors(containerColor = colors.cardSurface),
+        border = BorderStroke(1.dp, colors.brandNavy.copy(alpha = 0.35f)),
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(modifier = Modifier.padding(14.dp)) {
@@ -1235,12 +1279,12 @@ private fun PillarSystemeAutonomeCard(
             ) {
                 Surface(
                     shape = RoundedCornerShape(6.dp),
-                    color = ColoplastBlue.copy(alpha = 0.12f)
+                    color = colors.brandNavy.copy(alpha = 0.14f)
                 ) {
                     Text(
                         text = "3. SYSTÈME AUTONOME & SOMMEIL",
                         style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                        color = ColoplastBlue,
+                        color = colors.brandNavy,
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                     )
                 }
@@ -1248,7 +1292,7 @@ private fun PillarSystemeAutonomeCard(
                 Text(
                     text = "Samsung Galaxy Watch 6",
                     fontSize = 10.sp,
-                    color = Color.Gray,
+                    color = colors.secondaryText,
                     fontWeight = FontWeight.SemiBold
                 )
             }
@@ -1264,34 +1308,12 @@ private fun PillarSystemeAutonomeCard(
                 "Activité Podométrique" to if (stepsSummary.hasData && stepsSummary.avgDailySteps > 0) String.format(Locale.FRANCE, "%,d pas/j", stepsSummary.avgDailySteps) else "--"
             )
 
-            metrics.chunked(2).forEach { row ->
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    row.forEach { (label, value) ->
-                        Surface(
-                            shape = RoundedCornerShape(8.dp),
-                            color = Color(0xFFF8FAFC),
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Column(modifier = Modifier.padding(8.dp)) {
-                                Text(label, style = MaterialTheme.typography.labelSmall, color = Color.Gray, maxLines = 1)
-                                Text(value, style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold), color = Color(0xFF1E293B))
-                            }
-                        }
-                    }
-                    if (row.size == 1) {
-                        Spacer(modifier = Modifier.weight(1f))
-                    }
-                }
-                Spacer(modifier = Modifier.height(6.dp))
-            }
+            PillarMetricGrid(colors = colors, metrics = metrics)
 
             // Clinical Observation
             Surface(
                 shape = RoundedCornerShape(8.dp),
-                color = Color(0xFFF8FAFC),
+                color = colors.softNeutralContainer,
                 modifier = Modifier.fillMaxWidth()
             ) {
                 val remark = when {
@@ -1307,7 +1329,7 @@ private fun PillarSystemeAutonomeCard(
                 Text(
                     text = remark,
                     style = MaterialTheme.typography.bodySmall,
-                    color = Color(0xFF334155),
+                    color = colors.primaryText,
                     modifier = Modifier.padding(8.dp)
                 )
             }
@@ -1321,6 +1343,7 @@ private fun PillarSystemeAutonomeCard(
 
 @Composable
 private fun PillarAnthropometrieCard(
+    colors: ClinicalColors,
     avgWeight: Float,
     minWeight: Float,
     maxWeight: Float,
@@ -1331,8 +1354,8 @@ private fun PillarAnthropometrieCard(
 ) {
     Card(
         shape = RoundedCornerShape(14.dp),
-        colors = CardDefaults.cardColors(containerColor = Color.White),
-        border = BorderStroke(1.dp, Color(0xFFCBD5E1)),
+        colors = CardDefaults.cardColors(containerColor = colors.cardSurface),
+        border = BorderStroke(1.dp, colors.cardBorder),
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(modifier = Modifier.padding(14.dp)) {
@@ -1344,12 +1367,12 @@ private fun PillarAnthropometrieCard(
             ) {
                 Surface(
                     shape = RoundedCornerShape(6.dp),
-                    color = Color(0xFF334155).copy(alpha = 0.12f)
+                    color = colors.primaryText.copy(alpha = 0.10f)
                 ) {
                     Text(
                         text = "4. ANTHROPOMÉTRIE & ÉQUILIBRE CORPOREL",
                         style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                        color = Color(0xFF334155),
+                        color = colors.primaryText,
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                     )
                 }
@@ -1357,7 +1380,7 @@ private fun PillarAnthropometrieCard(
                 Text(
                     text = "$measurementsCount pesée(s)",
                     fontSize = 10.sp,
-                    color = Color.Gray,
+                    color = colors.secondaryText,
                     fontWeight = FontWeight.SemiBold
                 )
             }
@@ -1381,34 +1404,12 @@ private fun PillarAnthropometrieCard(
                 "Stabilité Nutritionnelle" to if (abs(deltaWeight) <= 1.0f) "Optimale" else "À surveiller"
             )
 
-            metrics.chunked(2).forEach { row ->
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    row.forEach { (label, value) ->
-                        Surface(
-                            shape = RoundedCornerShape(8.dp),
-                            color = Color(0xFFF8FAFC),
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Column(modifier = Modifier.padding(8.dp)) {
-                                Text(label, style = MaterialTheme.typography.labelSmall, color = Color.Gray, maxLines = 1)
-                                Text(value, style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold), color = Color(0xFF1E293B))
-                            }
-                        }
-                    }
-                    if (row.size == 1) {
-                        Spacer(modifier = Modifier.weight(1f))
-                    }
-                }
-                Spacer(modifier = Modifier.height(6.dp))
-            }
+            PillarMetricGrid(colors = colors, metrics = metrics)
 
             // Clinical Observation
             Surface(
                 shape = RoundedCornerShape(8.dp),
-                color = Color(0xFFF8FAFC),
+                color = colors.softNeutralContainer,
                 modifier = Modifier.fillMaxWidth()
             ) {
                 val remark = when {
@@ -1422,7 +1423,7 @@ private fun PillarAnthropometrieCard(
                 Text(
                     text = remark,
                     style = MaterialTheme.typography.bodySmall,
-                    color = Color(0xFF334155),
+                    color = colors.primaryText,
                     modifier = Modifier.padding(8.dp)
                 )
             }
@@ -1436,13 +1437,13 @@ private fun PillarAnthropometrieCard(
 
 @Composable
 private fun PharmacotherapyTableCard(
-    medStats: List<MedicationStats>,
-    onManageMedications: () -> Unit
+    colors: ClinicalColors,
+    medStats: List<MedicationStats>
 ) {
     Card(
         shape = RoundedCornerShape(14.dp),
-        colors = CardDefaults.cardColors(containerColor = Color.White),
-        border = BorderStroke(1.dp, Color(0xFFE2E8F0)),
+        colors = CardDefaults.cardColors(containerColor = colors.cardSurface),
+        border = BorderStroke(1.dp, colors.cardBorder),
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(modifier = Modifier.padding(14.dp)) {
@@ -1455,18 +1456,18 @@ private fun PharmacotherapyTableCard(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Icon(Icons.Default.Medication, contentDescription = null, tint = ColoplastBlue)
+                    Icon(Icons.Default.Medication, contentDescription = null, tint = colors.brandNavy)
                     Text(
                         text = "RÉPONSE PHARMACOLOGIQUE & ANTALGIQUE",
                         style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                        color = ColoplastBlue
+                        color = colors.brandNavy
                     )
                 }
 
                 Text(
                     text = "${medStats.size} molécule(s)",
                     fontSize = 11.sp,
-                    color = Color.Gray,
+                    color = colors.secondaryText,
                     fontWeight = FontWeight.SemiBold
                 )
             }
@@ -1477,30 +1478,30 @@ private fun PharmacotherapyTableCard(
                 Text(
                     text = "Aucune prise médicamenteuse enregistrée sur cette période.\nUtilisez le bouton Traitements ci-dessous pour documenter les prises et évaluer le soulagement à 1h.",
                     style = MaterialTheme.typography.bodySmall,
-                    color = Color.Gray
+                    color = colors.secondaryText
                 )
             } else {
                 // Table Header
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .background(Color(0xFFF1F5F9), RoundedCornerShape(6.dp))
+                        .background(colors.softBlueContainer, RoundedCornerShape(6.dp))
                         .padding(horizontal = 8.dp, vertical = 6.dp),
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Text("Molécule", fontWeight = FontWeight.Bold, fontSize = 11.sp, color = ColoplastBlue, modifier = Modifier.weight(1.5f))
-                    Text("Prises", fontWeight = FontWeight.Bold, fontSize = 11.sp, color = ColoplastBlue, modifier = Modifier.weight(0.8f))
-                    Text("EVA Av ➔ 1h", fontWeight = FontWeight.Bold, fontSize = 11.sp, color = ColoplastBlue, modifier = Modifier.weight(1.4f))
-                    Text("Soulagement", fontWeight = FontWeight.Bold, fontSize = 11.sp, color = ColoplastBlue, modifier = Modifier.weight(1.2f))
+                    Text("Molécule", fontWeight = FontWeight.Bold, fontSize = 11.sp, color = colors.brandNavy, modifier = Modifier.weight(1.5f))
+                    Text("Prises", fontWeight = FontWeight.Bold, fontSize = 11.sp, color = colors.brandNavy, modifier = Modifier.weight(0.8f))
+                    Text("EVA Av ➔ 1h", fontWeight = FontWeight.Bold, fontSize = 11.sp, color = colors.brandNavy, modifier = Modifier.weight(1.4f))
+                    Text("Soulagement", fontWeight = FontWeight.Bold, fontSize = 11.sp, color = colors.brandNavy, modifier = Modifier.weight(1.2f))
                 }
 
                 Spacer(modifier = Modifier.height(4.dp))
 
                 medStats.forEachIndexed { idx, s ->
                     val reliefColor = when {
-                        s.avgReliefPercent >= 60 -> OptimalGreen
-                        s.avgReliefPercent >= 30 -> AlertOrange
-                        else -> AlertRed
+                        s.avgReliefPercent >= 60 -> colors.optimalFg
+                        s.avgReliefPercent >= 30 -> colors.warningFg
+                        else -> colors.criticalFg
                     }
                     Row(
                         modifier = Modifier
@@ -1510,15 +1511,16 @@ private fun PharmacotherapyTableCard(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(modifier = Modifier.weight(1.5f)) {
-                            Text(s.name, fontWeight = FontWeight.SemiBold, fontSize = 12.sp, maxLines = 1)
+                            Text(s.name, fontWeight = FontWeight.SemiBold, fontSize = 12.sp, color = colors.primaryText, maxLines = 1)
                             if (s.failureCount > 0) {
-                                Text("${s.failureCount} échec(s)", fontSize = 10.sp, color = AlertRed)
+                                Text("${s.failureCount} échec(s)", fontSize = 10.sp, color = colors.criticalFg)
                             }
                         }
-                        Text("${s.totalIntakes}", fontSize = 12.sp, modifier = Modifier.weight(0.8f))
+                        Text("${s.totalIntakes}", fontSize = 12.sp, color = colors.primaryText, modifier = Modifier.weight(0.8f))
                         Text(
                             text = if (s.evaluatedIntakes > 0) "${String.format(Locale.FRANCE, "%.1f", s.avgInitialPain)} ➔ ${String.format(Locale.FRANCE, "%.1f", s.avgPostPain)}" else "--",
                             fontSize = 11.sp,
+                            color = colors.primaryText,
                             modifier = Modifier.weight(1.4f)
                         )
                         Column(modifier = Modifier.weight(1.2f)) {
@@ -1532,13 +1534,13 @@ private fun PharmacotherapyTableCard(
                                 Text(
                                     text = "Δ -${String.format(Locale.FRANCE, "%.1f", s.avgDrop)}",
                                     fontSize = 10.sp,
-                                    color = Color.Gray
+                                    color = colors.secondaryText
                                 )
                             }
                         }
                     }
                     if (idx < medStats.size - 1) {
-                        Spacer(modifier = Modifier.height(1.dp).fillMaxWidth().background(Color(0xFFF1F5F9)))
+                        Spacer(modifier = Modifier.height(1.dp).fillMaxWidth().background(colors.cardBorder))
                     }
                 }
             }

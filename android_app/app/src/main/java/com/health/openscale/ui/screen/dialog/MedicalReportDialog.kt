@@ -34,8 +34,7 @@ import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -61,9 +60,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.health.openscale.core.data.HealthCheckin
 import com.health.openscale.core.data.User
-import com.health.openscale.core.healthconnect.ClinicalHealthConnectReader
+import com.health.openscale.core.di.clinicalEntryPoint
 import com.health.openscale.core.model.MeasurementWithValues
 import com.health.openscale.core.service.MedicalReportGenerator
+import com.health.openscale.ui.theme.clinicalColors
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -77,19 +77,22 @@ fun MedicalReportDialog(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val colors = clinicalColors()
     var selectedMonths by remember { mutableIntStateOf(3) }
     var selectedSpecialist by remember { mutableStateOf("Gastro-entérologue") }
     var motifText by remember { mutableStateOf("Bilan d'observance stomique, évaluation des douleurs en phase lutéale et tolérance digestive.") }
     var isGenerating by remember { mutableStateOf(false) }
 
-    val specialists = listOf(
-        "Gastro-entérologue",
-        "Gynécologue",
-        "Algologue",
-        "Stomathérapeute",
-        "Chirurgien",
-        "Médecin traitant"
-    )
+    val specialists = remember {
+        listOf(
+            "Gastro-entérologue",
+            "Gynécologue",
+            "Algologue",
+            "Stomathérapeute",
+            "Chirurgien",
+            "Médecin traitant"
+        )
+    }
 
     AlertDialog(
         onDismissRequest = { if (!isGenerating) onDismiss() },
@@ -99,13 +102,13 @@ fun MedicalReportDialog(
                     modifier = Modifier
                         .size(36.dp)
                         .clip(CircleShape)
-                        .background(MaterialTheme.colorScheme.primaryContainer),
+                        .background(colors.softBlueContainer),
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
                         imageVector = Icons.Default.Description,
                         contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                        tint = colors.brandNavy,
                         modifier = Modifier.size(20.dp)
                     )
                 }
@@ -114,12 +117,13 @@ fun MedicalReportDialog(
                     Text(
                         text = "Bilan Médical PDF",
                         style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold
+                        fontWeight = FontWeight.Bold,
+                        color = colors.primaryText
                     )
                     Text(
                         text = "Synthèse décisionnelle pluridisciplinaire",
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = colors.secondaryText
                     )
                 }
             }
@@ -133,17 +137,20 @@ fun MedicalReportDialog(
                 Text(
                     text = "Période clinique :",
                     style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.Bold
+                    fontWeight = FontWeight.Bold,
+                    color = colors.primaryText
                 )
 
                 Spacer(modifier = Modifier.height(8.dp))
 
-                val periodOptions = listOf(
-                    0 to "7 jours (Ajustement aigu)",
-                    1 to "1 mois (30 jours)",
-                    3 to "3 mois (Recommandé consultation)",
-                    6 to "6 mois (Suivi semestriel)"
-                )
+                val periodOptions = remember {
+                    listOf(
+                        0 to "7 jours (Ajustement aigu)",
+                        1 to "1 mois (30 jours)",
+                        3 to "3 mois (Recommandé consultation)",
+                        6 to "6 mois (Suivi semestriel)"
+                    )
+                }
 
                 periodOptions.forEach { (months, label) ->
                     val isSelected = selectedMonths == months
@@ -153,8 +160,11 @@ fun MedicalReportDialog(
                             .padding(vertical = 3.dp)
                             .clickable(enabled = !isGenerating) { selectedMonths = months },
                         shape = RoundedCornerShape(10.dp),
-                        color = if (isSelected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
-                        border = if (isSelected) BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary) else null
+                        color = if (isSelected) colors.softBlueContainer else colors.softNeutralContainer,
+                        border = BorderStroke(
+                            width = if (isSelected) 1.5.dp else 1.dp,
+                            color = if (isSelected) colors.brandNavy else colors.cardBorder.copy(alpha = 0.5f)
+                        )
                     ) {
                         Row(
                             modifier = Modifier
@@ -167,13 +177,13 @@ fun MedicalReportDialog(
                                 text = label,
                                 style = MaterialTheme.typography.bodyMedium,
                                 fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
-                                color = if (isSelected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
+                                color = if (isSelected) colors.brandNavy else colors.primaryText,
                                 fontSize = 13.sp
                             )
                             if (isSelected) {
                                 Text(
                                     text = "✓",
-                                    color = MaterialTheme.colorScheme.primary,
+                                    color = colors.brandNavy,
                                     fontWeight = FontWeight.Bold
                                 )
                             }
@@ -186,13 +196,14 @@ fun MedicalReportDialog(
                 Text(
                     text = "Spécialiste consulté :",
                     style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.Bold
+                    fontWeight = FontWeight.Bold,
+                    color = colors.primaryText
                 )
 
                 Spacer(modifier = Modifier.height(6.dp))
 
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    items(specialists) { spec ->
+                    items(specialists, key = { it }) { spec ->
                         FilterChip(
                             selected = selectedSpecialist == spec,
                             onClick = { selectedSpecialist = spec },
@@ -206,7 +217,8 @@ fun MedicalReportDialog(
                 Text(
                     text = "Motif & Questions du jour (imprimé en haut du rapport) :",
                     style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.Bold
+                    fontWeight = FontWeight.Bold,
+                    color = colors.primaryText
                 )
 
                 Spacer(modifier = Modifier.height(6.dp))
@@ -236,7 +248,7 @@ fun MedicalReportDialog(
                             }
                             val startDate = calendar.timeInMillis
 
-                            val reader = ClinicalHealthConnectReader(context)
+                            val reader = context.clinicalEntryPoint().clinicalHealthConnectReader()
                             val sleepSummary = reader.readSleepSummary(startDate, now)
                             val tempSummary = reader.readBasalTempSummary(startDate, now)
                             val hrSummary = reader.readHeartRateSummary(startDate, now)
@@ -274,15 +286,16 @@ fun MedicalReportDialog(
                     }
                 },
                 enabled = !isGenerating,
-                colors = androidx.compose.material3.ButtonDefaults.buttonColors(
-                    containerColor = Color(0xFF00365B)
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = if (colors.isDark) MaterialTheme.colorScheme.primary else colors.brandNavy,
+                    contentColor = if (colors.isDark) MaterialTheme.colorScheme.onPrimary else Color.White
                 )
             ) {
                 if (isGenerating) {
                     CircularProgressIndicator(
                         modifier = Modifier.size(16.dp),
                         strokeWidth = 2.dp,
-                        color = MaterialTheme.colorScheme.onPrimary
+                        color = if (colors.isDark) MaterialTheme.colorScheme.onPrimary else Color.White
                     )
                     Spacer(modifier = Modifier.width(8.dp))
                     Text("Génération vectorielle…")
@@ -293,7 +306,10 @@ fun MedicalReportDialog(
                         modifier = Modifier.size(16.dp)
                     )
                     Spacer(modifier = Modifier.width(8.dp))
-                    Text("Générer Bilan $selectedMonths Mois", fontWeight = FontWeight.Bold)
+                    Text(
+                        text = if (selectedMonths == 0) "Générer Bilan 7 Jours" else "Générer Bilan $selectedMonths Mois",
+                        fontWeight = FontWeight.Bold
+                    )
                 }
             }
         },

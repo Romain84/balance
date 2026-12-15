@@ -60,7 +60,8 @@ data class ClinicalTempSummary(
     val lowPhaseAvgCelsius: Float = 0f,
     val deltaCelsius: Float = 0f,
     val highPhaseDaysWindow: String? = null,
-    val dailyTemps: Map<LocalDate, Float> = emptyMap()
+    val dailyTemps: Map<LocalDate, Float> = emptyMap(),
+    val latestTempCelsius: Float? = null
 )
 
 data class ClinicalHeartRateSummary(
@@ -198,6 +199,41 @@ class ClinicalHealthConnectReader @Inject constructor(
         }
     }
 
+    fun computeBasalTempSummary(dailyTemps: Map<LocalDate, Float>): ClinicalTempSummary {
+        if (dailyTemps.isEmpty()) {
+            return ClinicalTempSummary()
+        }
+
+        val tempsList = dailyTemps.values.toList()
+        val avgTemp = tempsList.average().toFloat()
+        val latestTemp = dailyTemps.entries.maxByOrNull { it.key }?.value
+
+        // Detect biphasic thermal shift (characteristic of luteal phase ovarienne):
+        // Temperatures in upper half vs lower half
+        val sortedTemps = tempsList.sorted()
+        val lowHalf = sortedTemps.take(sortedTemps.size / 2)
+        val highHalf = sortedTemps.takeLast(sortedTemps.size / 2)
+
+        val lowAvg = if (lowHalf.isNotEmpty()) lowHalf.average().toFloat() else avgTemp
+        val highAvg = if (highHalf.isNotEmpty()) highHalf.average().toFloat() else avgTemp
+        val delta = highAvg - lowAvg
+
+        // A shift of >= 0.25°C to 0.5°C indicates an active thermal luteal shift
+        val isHighPhaseDetected = delta >= 0.25f
+
+        return ClinicalTempSummary(
+            hasData = true,
+            avgTempCelsius = avgTemp,
+            highPhaseDetected = isHighPhaseDetected,
+            highPhaseAvgCelsius = highAvg,
+            lowPhaseAvgCelsius = lowAvg,
+            deltaCelsius = delta,
+            highPhaseDaysWindow = if (isHighPhaseDetected) "Phase lutéale active (+${String.format(Locale.FRANCE, "%.2f", delta)}°C)" else null,
+            dailyTemps = dailyTemps,
+            latestTempCelsius = latestTemp
+        )
+    }
+
     suspend fun readBasalTempSummary(startMillis: Long, endMillis: Long): ClinicalTempSummary {
         if (!isAvailable()) return ClinicalTempSummary()
 
@@ -220,42 +256,13 @@ class ClinicalHealthConnectReader @Inject constructor(
             val zone = ZoneId.systemDefault()
             val dailyTemps = mutableMapOf<LocalDate, Float>()
 
-            records.forEach { record ->
+            records.sortedBy { it.time }.forEach { record ->
                 val date = record.time.atZone(zone).toLocalDate()
                 val tempC = record.temperature.inCelsius.toFloat()
                 dailyTemps[date] = tempC
             }
 
-            if (dailyTemps.isEmpty()) {
-                return ClinicalTempSummary()
-            }
-
-            val tempsList = dailyTemps.values.toList()
-            val avgTemp = tempsList.average().toFloat()
-
-            // Detect biphasic thermal shift (characteristic of luteal phase ovarienne):
-            // Temperatures in upper half vs lower half
-            val sortedTemps = tempsList.sorted()
-            val lowHalf = sortedTemps.take(sortedTemps.size / 2)
-            val highHalf = sortedTemps.takeLast(sortedTemps.size / 2)
-
-            val lowAvg = if (lowHalf.isNotEmpty()) lowHalf.average().toFloat() else avgTemp
-            val highAvg = if (highHalf.isNotEmpty()) highHalf.average().toFloat() else avgTemp
-            val delta = highAvg - lowAvg
-
-            // A shift of >= 0.25°C to 0.5°C indicates an active thermal luteal shift
-            val isHighPhaseDetected = delta >= 0.25f
-
-            ClinicalTempSummary(
-                hasData = true,
-                avgTempCelsius = avgTemp,
-                highPhaseDetected = isHighPhaseDetected,
-                highPhaseAvgCelsius = highAvg,
-                lowPhaseAvgCelsius = lowAvg,
-                deltaCelsius = delta,
-                highPhaseDaysWindow = if (isHighPhaseDetected) "Phase lutéale active (+${String.format(Locale.FRANCE, "%.2f", delta)}°C)" else null,
-                dailyTemps = dailyTemps
-            )
+            computeBasalTempSummary(dailyTemps)
         } catch (_: Exception) {
             ClinicalTempSummary()
         }
@@ -474,8 +481,18 @@ class ClinicalHealthConnectReader @Inject constructor(
             set(Calendar.MILLISECOND, 0)
         }
         val startWindow = cal.timeInMillis
+
+        val thirtyDaysCal = Calendar.getInstance().apply {
+            timeInMillis = now
+            add(Calendar.DAY_OF_YEAR, -30)
+            set(Calendar.HOUR_OF_DAY, 0)
+            set(Calendar.MINUTE, 0)
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+        }
+
         val sleep = readSleepSummary(startWindow, now)
-        val temp = readBasalTempSummary(startWindow, now)
+        val temp = readBasalTempSummary(thirtyDaysCal.timeInMillis, now)
         val hr = readHeartRateSummary(startWindow, now)
         val hrv = readHrvSummary(startWindow, now)
         val spo2 = readOxygenSaturationSummary(startWindow, now)
